@@ -2,11 +2,13 @@
 
 Download free **CC0** assets from **Poly Haven** and **ambientCG** straight into Blender's asset browser: materials, HDRIs and 3D models, with previews, drag and drop, and a settings panel for the imported asset.
 
-This is an unofficial, maintained fork of [Asset Bridge](https://github.com/strike-digital/asset_bridge) by Andrew Stevenson, kept working on current Blender. It is released under the same licence. See [NOTICE.md](NOTICE.md) for credits and what changed.
-
 > **Blender 5.2** is the tested target.
 
-[image: the Asset Bridge library in Blender's asset browser]
+This is an unofficial, maintained fork of [Asset Bridge](https://github.com/strike-digital/asset_bridge) by Andrew Stevenson, kept working on current Blender. It is released under the same licence. See [NOTICE.md](NOTICE.md) for credits and what changed.
+
+> **Assets and licences:** the add-on is GPL v3 or later, but the assets it downloads are not part of it. Poly Haven and ambientCG state that their assets are CC0. See their licence pages for [Poly Haven](https://polyhaven.com/license) and [ambientCG](https://docs.ambientcg.com/license/). This add-on only downloads them and is not their licensor.
+
+![The Asset Bridge library in Blender’s Asset Browser, showing material previews](docs/images/asset_bridge_library.webp)
 
 ---
 
@@ -44,11 +46,9 @@ This is an unofficial, maintained fork of [Asset Bridge](https://github.com/stri
 ## Installation
 
 1. Download `asset_bridge_fork-x.y.z.zip` from the [Releases](../../releases) page.
-2. In Blender open **Edit → Preferences → Add-ons**.
+2. In Blender open **Edit > Preferences > Add-ons**.
 3. Open the drop-down in the top right, choose **Install from Disk…** and pick the zip.
 4. Enable **Asset Bridge Fork**.
-
-[image of the Install from Disk menu]
 
 You need an internet connection to download the previews and the assets.
 
@@ -60,9 +60,8 @@ You need an internet connection to download the previews and the assets.
 2. Press **Download asset previews**. The add-on fetches the asset lists, then the preview images (several thousand, so it takes a little while), and finally sets up the asset library.
 3. The **Asset Bridge** library now appears in Blender's asset browser.
 
-[image of the preferences with the Download asset previews button]
+![Choosing a library folder and pressing Download asset previews in the add-on preferences](docs/images/first_setup.gif)
 
-[gif of the first setup]
 
 Later, **Check for new assets** looks for assets added since you last checked, and downloads their previews.
 
@@ -78,15 +77,15 @@ Open an **Asset Browser** and choose the **Asset Bridge** library. The assets ar
 - The **Import settings** decide how the asset is brought in, for example whether materials get real-world scale and which collection new models go into.
 - To download an asset again, use the **refresh button** next to its name.
 
-[image of the asset browser sidebar with Quality]
+![Quality drop-down open, showing file sizes in Asset Browser](docs/images/quality_menu.webp)
 
-[gif of dragging a material onto an object]
+![Dragging a material from the Asset Browser onto an object in the 3D Viewport](docs/images/dragging_a_material_onto_an_object.gif)
 
 ---
 
 ## The Asset settings panel
 
-When an imported material, HDRI or model is selected, a **Asset settings** panel appears in the 3D Viewport sidebar. The tab is named **Asset Bridge Fork** by default and can be changed in the preferences.
+When an imported material, HDRI or model is selected, an **Asset settings** panel appears in the 3D Viewport sidebar. The tab is named **Asset Bridge Fork** by default and can be changed in the preferences.
 
 For materials it has these sections:
 
@@ -100,7 +99,7 @@ For materials it has these sections:
 
 HDRIs have **Color** and **Warping** sections.
 
-[image of the Asset settings panel]
+![The Asset settings panel in the 3D Viewport sidebar, showing material settings](docs/images/asset_bridge_sidebar.webp)
 
 ---
 
@@ -114,7 +113,7 @@ At the top right of the Asset settings panel there is a button that shows the **
 
 Your changes to the settings (scale, colour and so on) are copied to the new version.
 
-[image of the quality menu]
+![Opening the quality list in the Asset settings panel and switching an asset to another quality](docs/images/sidebar_changing_quality.gif)
 
 ---
 
@@ -157,6 +156,7 @@ asset_bridge_fork/          the add-on (this is what ends up in the zip)
 ├── settings.py             data stored in the .blend file
 ├── preferences.py          the Preferences panel
 ├── handlers.py             Blender event handlers
+├── previews.py             loads the asset preview images
 ├── apis/                   the two asset providers
 │   ├── polyhaven/          Poly Haven
 │   ├── ambient_cg/         ambientCG
@@ -166,7 +166,9 @@ asset_bridge_fork/          the add-on (this is what ends up in the zip)
 ├── ui/                     the Asset Browser and 3D Viewport panels and menus
 ├── helpers/                small utilities: HTTP, downloads, progress, drawing, ...
 ├── scripts/                scripts run in a separate background Blender process
-├── resources/icons/        icons
+├── resources/              files the add-on ships with
+│   ├── icons/              icons (currently empty)
+│   └── resources.blend     built-in node groups and resources used by the add-on
 ├── vendor/humanize/        third-party library (see NOTICE.md)
 ├── addon_updater.py        updater engine (from the kit)
 └── addon_updater_ops.py    updater operators and UI (from the kit)
@@ -193,8 +195,6 @@ uv run python build.py --skip-blender   # without Blender
 uv run python build.py --headless       # skip tests that need a window
 ```
 
-[image of a passing build in the terminal]
-
 ---
 
 ## Licence and credits
@@ -202,5 +202,5 @@ uv run python build.py --headless       # skip tests that need a window
 **GPL v3 or later**, the same as the original (see `LICENSE`). The original copyright header is kept in `asset_bridge_fork/__init__.py`.
 
 - **Asset Bridge** by Andrew Stevenson, the original add-on. This fork is not made, endorsed or supported by him. If you want to support his work, see the [original project](https://github.com/strike-digital/asset_bridge).
-- **Poly Haven** and **ambientCG** supply the assets, all under CC0.
+- Assets are downloaded from [Poly Haven](https://polyhaven.com/license) and [ambientCG](https://docs.ambientcg.com/license/). They are not affiliated with or endorsing this add-on.
 - Third-party code is listed in [NOTICE.md](NOTICE.md).
