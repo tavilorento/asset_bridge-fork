@@ -31,15 +31,13 @@ This is an unofficial, maintained fork of [Asset Bridge](https://github.com/stri
 
 ## Features
 
-- **Thousands of free assets** from Poly Haven and ambientCG, all CC0, browsed in Blender's own asset browser.
+- **Thousands of free assets** from Poly Haven and ambientCG, browsed in Blender's own asset browser.
 - **Previews first, downloads on demand.** The previews are downloaded once. An asset is only downloaded in full when you use it.
-- **Drag and drop** materials, HDRIs and models into the scene.
 - **Choose the quality** (resolution and format) per asset, and **change it later** without rebuilding the material.
 - **Asset settings panel** in the 3D Viewport to tweak an imported material or HDRI.
 - **Real-world scale** for materials.
 - **Progress shown in the viewport** while an asset downloads, with a cancel button.
 - **Does not freeze Blender** while it talks to the servers.
-- **Updates itself** from this repository's releases.
 
 ---
 
