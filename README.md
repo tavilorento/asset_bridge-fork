@@ -176,7 +176,7 @@ asset_bridge_fork/          the add-on (this is what ends up in the zip)
 
 ## Development
 
-The build tooling comes from the shared [blender-addon-kit](https://github.com/ziazarenda/blender-addon-kit). Do not edit those files here.
+The build tooling comes from the shared [blender-addon-kit](https://github.com/tavilorento/blender-addon-kit). Do not edit those files here.
 
 ```text
 build.py        runs the tests, builds the zip, installs it into a temporary

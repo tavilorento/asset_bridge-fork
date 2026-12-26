@@ -7,7 +7,7 @@ from .helpers.prefs import get_prefs
 
 # Settings for the auto updater (addon_updater_ops).
 ADDON_ID = "asset_bridge_fork"
-GITHUB_USER = "ziazarenda"
+GITHUB_USER = "tavilorento"
 GITHUB_REPO = "asset_bridge-fork"
 GITHUB_BRANCH = "main"
 

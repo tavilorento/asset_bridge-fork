@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-USER_AGENT = "asset_bridge_fork (https://github.com/ziazarenda/asset_bridge-fork)"
+USER_AGENT = "asset_bridge_fork (https://github.com/tavilorento/asset_bridge-fork)"
 DEFAULT_TIMEOUT = 30
 
 

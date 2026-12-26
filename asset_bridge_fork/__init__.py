@@ -17,13 +17,13 @@
 
 bl_info = {
     "name": "Asset Bridge Fork",
-    "author": "Andrew Stevenson (original), ziazarenda (fork)",
+    "author": "Andrew Stevenson (original), tavilorento (fork)",
     "description": "Download free assets from Poly Haven and ambientCG into the asset browser (unofficial fork of Asset Bridge).",
     "blender": (5, 2, 0),
     "version": (2, 3, 0),
     "location": "3D View > N-Panel > Asset Bridge Fork",
     "warning": "",
-    "doc_url": "https://github.com/ziazarenda/asset_bridge-fork",
+    "doc_url": "https://github.com/tavilorento/asset_bridge-fork",
     "category": "3D View",
 }
 
