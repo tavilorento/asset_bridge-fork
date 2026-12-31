@@ -313,10 +313,9 @@ def draw_node_group_inputs(
 
         socket.draw(context, box, socket.node, socket.name)
         i += 1
-        i += 1
 
 
-def draw_left_aligned_operator(layout: UILayout, context: Context, operator: str, text: str, kwargs: dict = {}):
+def draw_left_aligned_operator(layout: UILayout, context: Context, operator: str, text: str, kwargs: dict = None):
     """This is some magic that places an operator button on top of a label,
     which allows the text to be left aligned rather than in the center.
     It works by creating a dummy row above the operator, and then giving it a negative scale,
@@ -331,7 +330,7 @@ def draw_left_aligned_operator(layout: UILayout, context: Context, operator: str
     sub.prop(context.scene.render, "resolution_x")  # A random property
     subrow = subcol.row(align=True)
     op = subrow.operator(operator, text="", emboss=True)
-    for name, value in kwargs.items():
+    for name, value in (kwargs or {}).items():
         setattr(op, name, value)
 
 

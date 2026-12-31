@@ -201,8 +201,8 @@ def import_hdri(image_file, name, link_method="APPEND_REUSE"):
     try:
         world = bpy.data.worlds.new(name)
         world_name = world.name
-        if world.node_tree is None and hasattr(world, "use_nodes"):
-            world.use_nodes = True
+        if world.node_tree is None:
+            raise RuntimeError("New world has no node_tree")
         nodes = world.node_tree.nodes
         links = world.node_tree.links
 
@@ -275,8 +275,8 @@ def import_material(
     mat_name = mat.name
     created_images = []
     try:
-        if mat.node_tree is None and hasattr(mat, "use_nodes"):
-            mat.use_nodes = True
+        if mat.node_tree is None:
+            raise RuntimeError("New material has no node_tree")
         nodes = mat.node_tree.nodes
         links = mat.node_tree.links
         bsdf_node = _find_node_by_type(nodes, "BSDF_PRINCIPLED", "ShaderNodeBsdfPrincipled")
@@ -285,8 +285,8 @@ def import_material(
         image_nodes = []
         disp_node = diff_node = nor_node = rough_group_node = ao_mix_node = hsv_node = None
 
-        def new_image(file, input_index, node_name="", to_node=None, non_color=True):
-            """Add a new image node, and connect it to the given to_node if provided, or the bsdf node"""
+        def new_image(file, input_ref, node_name="", to_node=None, non_color=True):
+            """Add a new image node and connect it to a named/indexed/socket target input."""
             if not to_node:
                 to_node = bsdf_node
             image, is_new = _load_image_tracked(file, link_method)
@@ -295,17 +295,25 @@ def import_material(
             if is_new:
                 # Never mutate colorspace on a shared/reused image.
                 image.colorspace_settings.is_data = non_color
+            target_socket = to_node.inputs[input_ref] if isinstance(input_ref, (int, str)) else input_ref
             image_node = nodes.new("ShaderNodeTexImage")
             image_node.name = image_node.label = node_name
             image_node.image = image
-            links.new(image_node.outputs[0], to_node.inputs[input_index])
+            links.new(image_node.outputs[0], target_socket)
             image_nodes.append(image_node)
             return image_node
-    
+
+        def mix_socket(sockets, name, sock_type):
+            """Resolve ShaderNodeMix socket by name and socket type (e.g. A/RGBA vs A/VALUE)."""
+            sock = next((s for s in sockets if s.name == name and s.type == sock_type), None)
+            if sock is None:
+                raise RuntimeError(f"Mix node socket {name} ({sock_type}) not found")
+            return sock
+
         # Add images
         if diff_file := texture_files.get("diffuse"):
             diff_node = new_image(diff_file, "Base Color", "Diffuse", non_color=False)
-    
+
             # Ambient occlusion
             if ao_file := texture_files.get("ao"):
                 ao_mix_node = nodes.new("ShaderNodeMix")
@@ -313,14 +321,20 @@ def import_material(
                 ao_mix_node.name = NODES.ao_mix
                 ao_mix_node.data_type = "RGBA"
                 ao_mix_node.blend_type = "MULTIPLY"
-                links.new(diff_node.outputs[0], ao_mix_node.inputs[6])
-                links.new(ao_mix_node.outputs[2], bsdf_node.inputs["Base Color"])
-                ao_image_node = new_image(ao_file, 7, "Ambient Occlusion", to_node=ao_mix_node)
+                ao_a_in = mix_socket(ao_mix_node.inputs, "A", "RGBA")
+                ao_b_in = mix_socket(ao_mix_node.inputs, "B", "RGBA")
+                ao_result_out = mix_socket(ao_mix_node.outputs, "Result", "RGBA")
+                links.new(diff_node.outputs[0], ao_a_in)
+                links.new(ao_result_out, bsdf_node.inputs["Base Color"])
+                ao_image_node = new_image(ao_file, ao_b_in, "Ambient Occlusion", to_node=ao_mix_node)
     
             hsv_node = nodes.new("ShaderNodeHueSaturation")
             hsv_node.name = NODES.hsv
             links.new(diff_node.outputs[0], hsv_node.inputs["Color"])
-            links.new(hsv_node.outputs["Color"], ao_mix_node.inputs[6] if ao_mix_node else bsdf_node.inputs["Base Color"])
+            links.new(
+                hsv_node.outputs["Color"],
+                mix_socket(ao_mix_node.inputs, "A", "RGBA") if ao_mix_node else bsdf_node.inputs["Base Color"],
+            )
     
         if metal_file := texture_files.get("metalness"):
             new_image(metal_file, "Metallic", "Metalness")
@@ -335,7 +349,7 @@ def import_material(
                 link_method=link_method,
             )
             rough_group_node.name = NODES.roughness
-            links.new(rough_node.outputs[0], rough_group_node.inputs[0])
+            links.new(rough_node.outputs[0], rough_group_node.inputs.get("Image"))
             links.new(rough_group_node.outputs[0], bsdf_node.inputs["Roughness"])
     
         if emission_file := texture_files.get("emission"):
@@ -355,7 +369,6 @@ def import_material(
         if nor_file := texture_files.get("normal"):
             nor_node = nodes.new("ShaderNodeGroup")
             nor_node.node_tree = get_node_group(FILES.resources_blend, NODE_GROUPS.normal_map, link_method)
-            # nor_node = nodes.new("ShaderNodeNormalMap")
             nor_node.name = NODES.normal_map
             new_image(nor_file, "Color", "Normal", to_node=nor_node)
             links.new(nor_node.outputs[0], bsdf_node.inputs["Normal"])
@@ -406,18 +419,20 @@ def import_material(
             value_node.label = "Scale"
             value_node.location = anti_tiling_node.location + (V((0, -350)))
     
-            links.new(value_node.outputs[0], scale_node.inputs[3])
-    
+            scale_input = scale_node.inputs.get("Scale")
+            links.new(value_node.outputs[0], scale_input)
+
             math_node = nodes.new("ShaderNodeMath")
             math_node.name = NODES.displacement_strength
             math_node.label = "Displacement Strength"
-            math_node.inputs[0].default_value = 1
+            math_inputs = [s for s in math_node.inputs if s.type == "VALUE"]
+            math_inputs[0].default_value = 1
             math_node.operation = "DIVIDE"
             image_node = image_nodes[-1]
             x_offset = image_node.width - math_node.width
             math_node.location = image_node.location + (V((x_offset, -300)))
-    
-            links.new(value_node.outputs[0], math_node.inputs[1])
+
+            links.new(value_node.outputs[0], math_inputs[1])
             links.new(math_node.outputs[0], disp_node.inputs[2])
     
         # Add texture coordinates

@@ -55,6 +55,8 @@ check("updater settings on preferences", hasattr(prefs, "auto_check_update") and
 # preferences asks every list for its icon: it has to load on demand.
 from types import SimpleNamespace
 
+previews_mod = __import__(MODULE + ".previews", fromlist=["x"])
+
 for module_name, class_name, prefix in (
     (".apis.ambient_cg.acg_asset_list", "ACG_AssetList", "acg"),
     (".apis.polyhaven.ph_asset_list", "PH_AssetList", "ph"),
@@ -62,8 +64,19 @@ for module_name, class_name, prefix in (
     module = __import__(MODULE + module_name, fromlist=["x"])
     asset_list = object.__new__(getattr(module, class_name))
     asset_list.assets = {"first": SimpleNamespace(ab_prefix=prefix)}
-    check(f"{prefix}: logo file ships with the add-on", asset_list.icon_path.exists())
-    check(f"{prefix}: icon loads on demand", isinstance(asset_list.icon, int) and asset_list.icon > 0)
+    path = asset_list.icon_path
+    check(f"{prefix}: logo file ships with the add-on", path.exists())
+    icon = asset_list.icon
+    coll = previews_mod.preview_collections.get("icons", {})
+    loaded_preview = coll[path.stem] if path.stem in coll else None
+    check(
+        f"{prefix}: icon loads on demand",
+        path.stem in previews_mod.preview_collections.get("icons", {})
+        and loaded_preview is not None
+        and loaded_preview.image_size[0] > 0
+        and isinstance(icon, int)
+        and (icon >= 0 if bpy.app.background else icon > 0),
+    )
 
 # Disable and enable again: nothing may be left registered, nothing may raise.
 addon_utils.disable(MODULE, default_set=False)

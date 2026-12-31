@@ -140,7 +140,7 @@ class ABAddonPreferences(AddonPreferences):
         write_json_atomic(FILES.lib_info, default_info_contents)
 
     lib_path: StringProperty(
-        name="External Downloads path",
+        name="Library Folder",
         description=" ".join(
             (
                 "The path in which to save the downloaded assets.",
@@ -234,7 +234,11 @@ class ABAddonPreferences(AddonPreferences):
     show_websites: new_show_prop("websites")
     show_contact: new_show_prop("contact")
     show_tasks: new_show_prop("tasks")
-    show_updates: new_show_prop("tasks")
+    show_updates: BoolProperty(
+        name="Updates",
+        description="Show update settings",
+        default=True,
+    )
 
     def format_download_label(self, needed_previews):
         needed_previews = list(needed_previews)
@@ -384,7 +388,7 @@ class ABAddonPreferences(AddonPreferences):
 
 class AB_MT_download_previews_menu(Menu):
     bl_idname = "AB_MT_download_previews_menu"
-    bl_label = "Ab Mt Download Previews Menu"
+    bl_label = "Download Options"
 
     def draw(self, context):
         layout = self.layout
@@ -393,14 +397,14 @@ class AB_MT_download_previews_menu(Menu):
         op.bl_description = "Redownload all previews and re setup the asset catalog again (good for debugging)"
         op.reload = True
 
-        # if __IS_DEV__:
-        op = layout.operator(AB_OT_download_previews.bl_idname, icon="FILE_SCRIPT", text="Debug download")
-        op.bl_description = "download a small subset of the assets, for speed"
-        op.reload = True
-        op.test_number = 100
+        if __IS_DEV__:
+            op = layout.operator(AB_OT_download_previews.bl_idname, icon="FILE_SCRIPT", text="Debug download")
+            op.bl_description = "Download a small subset of the assets, for speed"
+            op.reload = True
+            op.test_number = 100
 
-        op = layout.operator(AB_OT_create_dummy_assets.bl_idname, icon="FILE_SCRIPT", text="Debug set-up library")
-        op.bl_description = "Re-setup the asset library file"
+            op = layout.operator(AB_OT_create_dummy_assets.bl_idname, icon="FILE_SCRIPT", text="Debug set-up library")
+            op.bl_description = "Re-setup the asset library file"
 
         op = layout.operator(AB_OT_open_folder.bl_idname, text="Open previews folder", icon="FILE_FOLDER")
         op.bl_description = "Open the folder containing the preview files"

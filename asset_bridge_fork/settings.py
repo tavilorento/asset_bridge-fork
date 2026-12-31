@@ -1,4 +1,3 @@
-# from __future__ import annotations
 from time import time_ns, perf_counter
 from typing import TYPE_CHECKING, OrderedDict
 from uuid import uuid4
@@ -13,16 +12,13 @@ from .helpers.progress import Progress
 from .helpers.compatibility import supports_material_displacement, set_displacement_method
 
 
-def add_progress(cls, name):
-    """Add a two properties to the given class; one that can be set by the addon, and one that can be shown in the UI
-    This allows for a standard progress look across the addon."""
-    kwargs = {"name": "Downloading:", "subtype": "PERCENTAGE", "min": 0, "max": 100, "precision": 0}
-    cls.__annotations__[name] = FloatProperty(**kwargs)
-    ui_kwargs = kwargs.copy()
-    ui_kwargs["set"] = lambda self, value: None
-    ui_kwargs["get"] = lambda self: getattr(self, name)
-    cls.__annotations__[f"ui_{name}"] = FloatProperty(**ui_kwargs)
-    cls.__annotations__[f"{name}_active"] = BoolProperty()
+def _progress_get(self):
+    return getattr(self, "progress_prop")
+
+
+def _progress_set(self, value):
+    # Read-only UI mirror; downloads update progress_prop via Progress.
+    pass
 
 
 # This is needed to prevent the dynamic enum bug that causes the label of the enum items to go weird:
@@ -43,6 +39,13 @@ class AssetTask(PropertyGroup):
 
     name: StringProperty()
     task_key: StringProperty(default="", options={"HIDDEN", "SKIP_SAVE"})
+
+    progress_prop: FloatProperty(name="Downloading:", subtype="PERCENTAGE", min=0, max=100, precision=0)
+    ui_progress_prop: FloatProperty(
+        name="Downloading:", subtype="PERCENTAGE", min=0, max=100, precision=0,
+        get=_progress_get, set=_progress_set,
+    )
+    progress_prop_active: BoolProperty()
 
     start_time: FloatProperty(default=0)
 
@@ -144,9 +147,6 @@ class AssetTask(PropertyGroup):
             op.bl_description = "Cancel task"
 
 
-add_progress(AssetTask, "progress_prop")
-
-
 def new_show_prop(name: str, default=True):
     return BoolProperty(name=name, description=f"Show {name} settings", default=default)
 
@@ -230,7 +230,6 @@ class AssetBridgeWmSettings(PropertyGroup):
         if not name or name == "NONE":
             return None
         return get_asset_lists().all_assets.get(name, None)
-        return get_asset_lists().all_assets[name]
 
     @property
     def asset_idname(self):

@@ -233,9 +233,10 @@ class AB_PT_asset_props_viewport(Panel):
                         box.separator(factor=PROP_SPACING)
 
                     if rough_math_node := nodes.roughness:
-                        socket = rough_math_node.inputs[1]
-                        draw_inline_prop(box, socket, "default_value", "Roughness:", "Amount", factor=FACTOR)
-                        box.separator(factor=PROP_SPACING)
+                        socket = rough_math_node.inputs.get("Amount")
+                        if socket is not None:
+                            draw_inline_prop(box, socket, "default_value", "Roughness:", "Amount", factor=FACTOR)
+                            box.separator(factor=PROP_SPACING)
                     elif principled_node:
                         socket = principled_node.inputs["Roughness"]
                         if not socket.links:

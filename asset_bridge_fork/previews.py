@@ -13,16 +13,6 @@ def get_icon(name: str) -> P:
     return preview_collections["icons"][name].icon_id
 
 
-class Icons():
-
-    # Add icons as properties here (the preview collection is only filled at register time):
-    # name: int = property(lambda _: get_icon("name"))
-    pass
-
-
-ICONS = Icons()
-
-
 def load_icon(path: Path):
     path = Path(path)
     if path.suffix.lower() not in IMAGE_SUFFIXES:

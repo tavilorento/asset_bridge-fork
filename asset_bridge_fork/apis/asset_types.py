@@ -124,19 +124,36 @@ class AssetListItem(ABC):
     @ab_name.setter
     def ab_name(self, value):
         self._ab_name = validate_path_segment(value)
+
     ab_type: str  # HDRI/Texture/Model etc.
     ab_bl_type: ID  # The type of asset to import (World, Object, Material etc.)
     ab_categories: list[str]  # The categories that this asset is in
     ab_authors: list[str]  # The authors of this asset
-    ab_catalog_path: str  # The path to the asset in the asset browser
-
     ab_material_size: float = 1.0  # The real world size of a material in meters
 
     # The different levels of quality in the format of blender enum property items
     ab_quality_levels: list[tuple[str, str, str]]
 
-    ab_tags: list[str] = []
-    ab_metadata: list[AssetMetadataItem] = []  # Info to be drawn in the metadata table
+    @property
+    def ab_tags(self) -> list[str]:
+        # Instance-only defaults (never a shared mutable class list).
+        if "_ab_tags" not in self.__dict__:
+            self.__dict__["_ab_tags"] = []
+        return self.__dict__["_ab_tags"]
+
+    @ab_tags.setter
+    def ab_tags(self, value):
+        self.__dict__["_ab_tags"] = list(value) if value is not None else []
+
+    @property
+    def ab_metadata(self) -> list[AssetMetadataItem]:
+        if "_ab_metadata" not in self.__dict__:
+            self.__dict__["_ab_metadata"] = []
+        return self.__dict__["_ab_metadata"]
+
+    @ab_metadata.setter
+    def ab_metadata(self, value):
+        self.__dict__["_ab_metadata"] = list(value) if value is not None else []
 
     @property
     def ab_idname(self):
@@ -159,10 +176,6 @@ class AssetListItem(ABC):
     @property
     def preview_file(self):
         return self.previews_dir / self.preview_name
-
-    @property
-    def progress_file(self):
-        return DIRS.dummy_assets / f"{self.ab_name}"
 
     def get_quality_dir(self, quality_level: str):
         return self.downloads_dir / validate_quality_level(quality_level)
@@ -187,10 +200,7 @@ class AssetListItem(ABC):
         link_method: Literal["LINK", "APPEND", "APPEND_REUSE"],
     ) -> Asset:
         """Return an Asset type for downloading and importing of this asset"""
-        asset = self.ab_asset_type(self, quality_level, link_method)
-        # asset.quality = quality_level
-        # asset.link_method = link_method
-        return asset
+        return self.ab_asset_type(self, quality_level, link_method)
 
     def is_downloaded(self, quality_level) -> bool:
         """Return whether this asset has been downloaded at a certain quality level"""

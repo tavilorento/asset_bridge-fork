@@ -3,8 +3,12 @@
     python tests/plain/package_checks.py
 """
 import ast
+import importlib.util
 import re
 import sys
+import tempfile
+import zipfile
+from pathlib import PurePosixPath
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,5 +89,30 @@ check("no leftover upstream updater target",
 # The license and the original header stay.
 check("GPL text present", "GNU GENERAL PUBLIC LICENSE" in (ROOT / "LICENSE").read_text())
 check("GPL header kept in __init__", "GNU General Public License" in sources[ADDON / "__init__.py"])
+
+# Built release ZIP must never ship runtime cache or updater staging/backup folders.
+spec = importlib.util.spec_from_file_location("ab_build_zip_hygiene", ROOT / "build.py")
+build_mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build_mod)
+with tempfile.TemporaryDirectory() as tmp:
+    addon = build_mod.find_addon(ROOT)
+    zip_path = Path(tmp) / addon.zip_name
+    build_mod.build_zip(addon, zip_path)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        members = zf.namelist()
+def _has_cache_dir(name):
+    parts = PurePosixPath(name).parts[:-1]
+    return "cache" in parts or "/cache/" in name
+
+
+def _has_updater_dir(name):
+    parts = PurePosixPath(name).parts[:-1]
+    return any(part == "_updater" or part.endswith("_updater") for part in parts)
+
+
+check("built ZIP members contain no /cache/ entries",
+      bool(members) and not any(_has_cache_dir(name) for name in members))
+check("built ZIP members contain no _updater entries",
+      not any(_has_updater_dir(name) for name in members))
 
 print(f"ALL {checks} CHECKS PASSED")

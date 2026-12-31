@@ -31,9 +31,7 @@ def set_real_world_mat_scale(material: Material, object: Object):
     nodes = material.node_tree.nodes
     scale_node = nodes.get(NODES.mapping_scale)
     if scale_node is not None:
-        sock = scale_node.inputs.get("Scale")
-        if sock is None and len(scale_node.inputs) > 3:
-            sock = scale_node.inputs[3]
+        sock = next((s for s in scale_node.inputs if s.name == "Scale" and s.type == "VALUE"), None)
         if sock is None:
             raise ValueError(f"Mapping scale node '{NODES.mapping_scale}' has no Scale input")
         sock.default_value = scale_factor

@@ -54,7 +54,7 @@ You need an internet connection to download the previews and the assets.
 
 ## First setup
 
-1. In the add-on's preferences, choose a **library folder**. This is where previews and downloaded assets are kept, so pick a drive with enough space.
+1. In the add-on's preferences, choose **Library Folder**. This is where previews and downloaded assets are kept, so pick a drive with enough space.
 2. Press **Download asset previews**. The add-on fetches the asset lists, then the preview images (several thousand, so it takes a little while), and finally sets up the asset library.
 3. The **Asset Bridge** library now appears in Blender's asset browser.
 
@@ -119,8 +119,7 @@ Your changes to the settings (scale, colour and so on) are copied to the new ver
 
 | Setting | What it does |
 |---------|--------------|
-| **Library folder** | Where previews, assets and the asset library are stored |
-| **External downloads path** | Optional separate folder for downloaded files |
+| **Library Folder** | Where previews, downloaded assets and the asset library are stored |
 | **3D Viewport panel category** | The sidebar tab of the Asset settings panel. Leave it empty to turn the panel off |
 | **Automatically pack files** | Pack imported images into the .blend file |
 | **Download widget scale and speed** | Size and animation of the progress widget |

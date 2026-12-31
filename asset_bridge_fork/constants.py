@@ -189,7 +189,6 @@ class Files:
         self.resources_blend = _ADDON_DIR / "resources" / "resources.blend"
         self.set_cache_dir(cache_dir if cache_dir is not None else _default_data_dir() / "cache")
         self.lib_info = None
-        self.lib_progress = None
         self.asset_catalog = None
 
     def set_cache_dir(self, cache_dir):
@@ -202,13 +201,10 @@ class Files:
         lib = Path(lib_path) if lib_path is not None and str(lib_path) not in {"", "."} else DIRS.library
         if lib is None:
             self.lib_info = None
-            self.lib_progress = None
             self.asset_catalog = None
         else:
             self.lib_info = lib / "lib_info.json"
-            dummy_dir = lib / "dummy_assets"
-            self.lib_progress = dummy_dir / "progress.json"
-            self.asset_catalog = dummy_dir / "blender_assets.cats.txt"
+            self.asset_catalog = lib / "dummy_assets" / "blender_assets.cats.txt"
         return self
 
 
