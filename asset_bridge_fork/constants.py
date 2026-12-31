@@ -179,6 +179,10 @@ class Dirs:
 
 
 class Files:
+    # Package resource paths are static and also available on the class for compatibility.
+    script_create_dummy_assets = _ADDON_DIR / "scripts" / "sc_create_dummy_assets.py"
+    resources_blend = _ADDON_DIR / "resources" / "resources.blend"
+
     def __init__(self, cache_dir=None):
         self.script_create_dummy_assets = _ADDON_DIR / "scripts" / "sc_create_dummy_assets.py"
         self.resources_blend = _ADDON_DIR / "resources" / "resources.blend"

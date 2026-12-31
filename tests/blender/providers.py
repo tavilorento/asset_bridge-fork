@@ -142,7 +142,7 @@ def acg_answers(fail_offset=None):
     def page(offset, assets):
         return {f"{BASE}?include=statisticsData,tagData,dimensionsData&offset={offset}&limit=2": {"foundAssets": assets}}
 
-    answers = {BASE + "?limit=5000": {"numberOfResults": 3, "searchQuery": {"limit": 2}}}
+    answers = {BASE + "?limit=1": {"numberOfResults": 3, "searchQuery": {"limit": 2}}}
     answers.update(page(0, [{"assetId": "A"}, {"assetId": "B"}]))
     answers.update(page(2, [{"assetId": "C"}]))
     if fail_offset is not None:

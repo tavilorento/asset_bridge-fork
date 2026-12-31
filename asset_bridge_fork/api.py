@@ -1,5 +1,5 @@
 import os
-from threading import Thread
+from threading import RLock, Thread
 from collections import OrderedDict
 
 from .constants import DIRS, write_json_atomic
@@ -10,106 +10,142 @@ from .operators.op_report_message import report_message
 The asset lists data structure works like this:
 
 AllAssetLists -> [AssetList, ...] -> [AssetListItem, ...] -> Asset
-
-Each AssetList essentially represents a website source that the assets come from, and
-contains information about that site, such as the name, url, and of course a list of
-all of the available assets from the site.
-
-Each AssetListItem then contains all of the metadata about an asset
-(name, tags, web url etc.), and importantly the quality levels that
-are diplayed in the UI.
-It is also responsible for downloading the preview of the asset that it represents.
-It is meant as a lightweight object only for storing information, rather than doing operations.
-
-Then the Asset differs from the AssetListItem in that it is meant purely for downloading and importing the asset.
-An AssetListItem can be converted into an Asset via the .to_asset function.
-
-Thinking about this now, I should maybe have come up with a better naming scheme for it.
 """
 
 
 class AllAssetLists():
-    """Contains a list of all asset Lists, and is a top level structure for accessing their information."""
+    """Container of all asset lists, with an RLock guarding shared container access."""
 
     asset_lists: OrderedDict[str, AssetList]
 
+    def __init__(self):
+        self.asset_lists = OrderedDict()
+        self._lock = RLock()
+        self._active_init_threads: list[Thread] = []
+
     def is_initialized(self, name: str):
-        """Check whether an asset list has been initialized with data yet, or if it still needs to be downloaded."""
-        return isinstance(self.asset_lists[name], AssetList)
+        """Check whether an asset list has been initialized with data yet."""
+        with self._lock:
+            return isinstance(self.asset_lists.get(name), AssetList)
 
     @property
     def all_initialized(self):
         """Check whether all asset lists have been initialized"""
-        for name in self.asset_lists:
-            if not self.is_initialized(name):
-                return False
-        return True
+        with self._lock:
+            return all(isinstance(v, AssetList) for v in self.asset_lists.values())
+
+    @staticmethod
+    def _construct_asset_list(list_cls, asset_list_data):
+        """Build a list instance with per-item try/skip so one bad item never drops a catalog."""
+        if not isinstance(asset_list_data, dict):
+            raise ValueError(f"Expected asset list dict, got {type(asset_list_data).__name__}")
+
+        item_cls = getattr(list_cls, "item_class", None)
+        if item_cls is not None:
+            new_list = object.__new__(list_cls)
+            new_list.assets = OrderedDict()
+            skipped = 0
+            for key, item_data in asset_list_data.items():
+                try:
+                    item = item_cls(key, item_data)
+                    if not getattr(item, "ab_is_valid", True):
+                        skipped += 1
+                        continue
+                    item.ab_asset_list = new_list
+                    new_list.assets[item.ab_idname] = item
+                except Exception:
+                    skipped += 1
+            if skipped:
+                print(f"Skipped {skipped} invalid asset entries while initializing {list_cls.__name__}")
+            return new_list
+
+        new_list = list_cls(asset_list_data)
+        for key, item in list(getattr(new_list, "assets", {}).items()):
+            try:
+                if not item.ab_is_valid:
+                    del new_list.assets[key]
+                    continue
+                item.ab_asset_list = new_list
+            except Exception:
+                new_list.assets.pop(key, None)
+        return new_list
 
     def initialize_asset_list(self, name, data=None):
-        """Takes an asset list and initialises it with new data from the internet"""
-        asset_list = self.asset_lists[name]
+        """Initialize one asset list (safe to call from worker threads).
 
-        # if not data and not check_internet():
-        #     report_message(
-        #         severity="ERROR",
-        #         message="Could not download asset list as there is no internet connection",
-        #         main_thread=True,
-        #     )
-        #     return None
-
-        # Get new data from the internet, from the get_data function
-        try:
-            asset_list_data = data or asset_list.get_data()
-        except Exception as e:
-            report_message(
-                severity="ERROR",
-                message=f"Could not inizialize asset list '{name}' due to error:\n{format_traceback(e)}",
-                main_thread=True,
-            )
+        Never raises out on bad provider data or cache I/O errors: reports and returns None
+        (or returns the initialized list when only the optional cache write fails).
+        """
+        with self._lock:
+            entry = self.asset_lists.get(name)
+        if entry is None:
             return None
 
-        # Initialize
-        if self.is_initialized(asset_list.name):
-            asset_list = asset_list.__class__(asset_list_data)
-        else:
-            asset_list = asset_list(asset_list_data)
-        self.asset_lists[asset_list.name] = asset_list
-        for item in dict(asset_list).values():
-            if not item.ab_is_valid:
-                del asset_list.assets[item.ab_idname]
-                continue
-            item.ab_asset_list = asset_list
+        list_cls = entry if isinstance(entry, type) else entry.__class__
+        list_name = getattr(entry, "name", name)
 
-        # Write the new cached data
-        # This is very slow, so only do it when needed to prevent long register times.
-        if not data:
-            list_file = DIRS.cache / (asset_list.name + ".json")
-            write_json_atomic(list_file, asset_list_data)
+        try:
+            asset_list_data = data if data is not None else list_cls.get_data()
+            new_list = self._construct_asset_list(list_cls, asset_list_data)
+        except Exception as e:
+            try:
+                report_message(
+                    severity="ERROR",
+                    message=f"Could not initialize asset list '{list_name}' due to error:\n{format_traceback(e)}",
+                    main_thread=True,
+                )
+            except Exception:
+                pass
+            print(f"Failed to initialize asset list {list_name}: {e}")
+            return None
 
-        return asset_list
+        # Publish atomically as a fully-built instance; existing instances are never mutated in place.
+        with self._lock:
+            self.asset_lists[new_list.name] = new_list
+
+        # Write the cached catalog atomically; cache failure must not fail initialization.
+        if data is None:
+            try:
+                list_file = DIRS.cache / (new_list.name + ".json")
+                write_json_atomic(list_file, asset_list_data)
+            except (OSError, ValueError, TypeError) as e:
+                print(f"Could not write asset list cache for {new_list.name}: {e}")
+
+        return new_list
 
     def initialize_all(self, blocking: bool = True) -> list[Thread]:
-        """Initialize all current asset lists
-        If blocking is True, wait for initialization to finish,
-        otherwise return the threads that are initializing each asset list"""
+        """Initialize all current asset lists on daemon threads, without duplicate fleets.
 
-        # Initialize each one in a separate thread for performance.
+        If an initialization fleet is already running, returns its threads instead of
+        spawning a second concurrent fleet.
+        """
         threads = []
-        asset_lists = self.asset_lists.copy()
-        for asset_list in asset_lists:
-            thread = Thread(target=self.initialize_asset_list, args=[asset_list])
-            threads.append(thread)
-            thread.name = asset_list
-            thread.start()
+        with self._lock:
+            self._active_init_threads = [t for t in self._active_init_threads if t.is_alive()]
+            if self._active_init_threads:
+                threads = list(self._active_init_threads)
+            else:
+                names = list(self.asset_lists.keys())
+                threads = [
+                    Thread(
+                        target=self.initialize_asset_list,
+                        args=[name],
+                        name=str(name),
+                        daemon=True,
+                    )
+                    for name in names
+                ]
+                self._active_init_threads = list(threads)
+                for thread in threads:
+                    thread.start()
 
         if blocking:
             for thread in threads:
                 thread.join()
-        else:
-            return threads
+        return threads
 
     def new_assets_available(self):
-        """Return the number of assets that still need to be downloaded"""
+        """Return the number of assets that still need previews downloaded."""
         preview_names = (
             {os.path.splitext(os.path.basename(p))[0] for p in os.listdir(DIRS.previews)}
             if DIRS.previews.is_dir()
@@ -119,31 +155,41 @@ class AllAssetLists():
         difference = asset_names - preview_names
         return len(difference)
 
-    def __init__(self):
-        self.asset_lists = OrderedDict()
-
     def __len__(self) -> int:
-        return len(self.asset_lists)
+        with self._lock:
+            return len(self.asset_lists)
 
     def __getitem__(self, key) -> AssetList:
-        return self.asset_lists[key]
+        with self._lock:
+            return self.asset_lists[key]
+
+    def get(self, key, default=None):
+        with self._lock:
+            return self.asset_lists.get(key, default)
 
     def __setitem__(self, key, value):
-        self.asset_lists[key] = value
+        with self._lock:
+            self.asset_lists[key] = value
 
-    def keys(self) -> set[AssetList]:
-        return self.asset_lists.keys()
+    def keys(self):
+        with self._lock:
+            return list(self.asset_lists.keys())
 
-    def values(self) -> set[AssetList]:
-        return self.asset_lists.values()
+    def values(self):
+        with self._lock:
+            return list(self.asset_lists.values())
 
-    def items(self) -> set[list[str, AssetList]]:
-        return self.asset_lists.items()
+    def items(self):
+        with self._lock:
+            return list(self.asset_lists.items())
 
     @property
     def all_assets(self) -> OrderedDict[str, AssetListItem]:
+        with self._lock:
+            lists = [v for v in self.asset_lists.values() if isinstance(v, AssetList)]
+        # Published AssetList instances are immutable once swapped into asset_lists.
         all_assets = OrderedDict()
-        for asset_list in self.asset_lists.values():
+        for asset_list in lists:
             all_assets.update(asset_list.assets)
         return all_assets
 

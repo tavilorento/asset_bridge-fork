@@ -8,6 +8,7 @@ from .ph_asset_list_item import PH_AssetListItem
 
 class PH_AssetList(AssetList):
 
+    item_class = PH_AssetListItem
     name = "poly_haven"
     label = "Poly Haven"
     assets: OrderedDict[str, PH_AssetListItem] = OrderedDict()

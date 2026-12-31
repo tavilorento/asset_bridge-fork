@@ -195,7 +195,7 @@ def draw_task_progress(layout: UILayout, context: Context, task_name: str, text=
     if draw_cancel:
         row.scale_x = 1.25
         op = row.operator(AB_OT_cancel_task.bl_idname, text="", icon="X")
-        op.name = task_name
+        op.name = getattr(task, "task_key", "") or task.name
         op.bl_description = "Cancel task"
 
 

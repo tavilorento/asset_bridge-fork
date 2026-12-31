@@ -6,6 +6,8 @@ from .constants import DIRS
 
 preview_collections: Dict[str, Dict[str, P]] = {}
 
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+
 
 def get_icon(name: str) -> P:
     return preview_collections["icons"][name].icon_id
@@ -22,21 +24,30 @@ ICONS = Icons()
 
 
 def load_icon(path: Path):
-    if not path.exists():
+    path = Path(path)
+    if path.suffix.lower() not in IMAGE_SUFFIXES:
+        return None
+    if not path.is_file():
         raise FileNotFoundError(f"Could not load file '{path}' as it doesn't exist")
     coll = preview_collections.get("icons")
     if not coll:
         coll = previews.new()
     coll.load(path.stem, str(path), "IMAGE")
     preview_collections["icons"] = coll
+    return coll
 
 
 def register():
-    if DIRS.icons.exists():
-        for f in DIRS.icons.iterdir():
-            load_icon(f)
+    if DIRS.icons.is_dir():
+        for f in sorted(DIRS.icons.iterdir()):
+            if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES:
+                load_icon(f)
 
 
 def unregister():
-    for coll in preview_collections.values():
-        coll.close()
+    for coll in list(preview_collections.values()):
+        try:
+            coll.close()
+        except (KeyError, RuntimeError, ValueError):
+            pass
+    preview_collections.clear()

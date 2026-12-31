@@ -39,5 +39,7 @@ def register():
 
 
 def unregister():
-    auto_load.unregister()
-    addon_updater_ops.unregister()
+    try:
+        auto_load.unregister()
+    finally:
+        addon_updater_ops.unregister()

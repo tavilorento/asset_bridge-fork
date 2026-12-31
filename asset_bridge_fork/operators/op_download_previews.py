@@ -1,10 +1,8 @@
 import os
-import random
+from queue import Empty, Queue
 from time import perf_counter
-from random import choice
 from itertools import islice
-from threading import Thread
-from collections import deque
+from threading import Lock, Thread
 
 import bpy
 from bpy.props import IntProperty, BoolProperty
@@ -12,15 +10,48 @@ from bpy.types import Operator
 
 from ..helpers.button_description import ButtonDescription, button_description
 from ..api import get_asset_lists
-from ..settings import get_ab_settings
+from ..settings import finish_task_by_key, get_ab_settings, task_is_running
 from ..constants import DIRS, PREVIEW_DOWNLOAD_TASK_NAME
 from ..helpers.general import check_internet
 from ..apis.asset_types import AssetListItem
-from .op_report_message import report_exceptions, report_message
+from .op_report_message import report_message
+from . import op_create_dummy_assets
 from ..helpers.main_thread import run_in_main_thread
 
-
 MAX_REPORTED_FAILURES = 3
+WORKER_THREADS = 10
+
+_timers = set()
+_module_enabled = True
+
+
+def _register_timer(callback, first_interval=0.01):
+    if not _module_enabled:
+        return
+    bpy.app.timers.register(callback, first_interval=first_interval)
+    _timers.add(callback)
+
+
+def _unregister_timer(callback):
+    _timers.discard(callback)
+    if bpy.app.timers.is_registered(callback):
+        try:
+            bpy.app.timers.unregister(callback)
+        except (ValueError, RuntimeError):
+            pass
+
+
+def register():
+    global _module_enabled
+    _module_enabled = True
+
+
+def unregister():
+    global _module_enabled
+    _module_enabled = False
+    for callback in list(_timers):
+        _unregister_timer(callback)
+    _timers.clear()
 
 
 class AB_OT_download_previews(ButtonDescription, Operator):
@@ -38,17 +69,34 @@ class AB_OT_download_previews(ButtonDescription, Operator):
         default=-1,
     )
 
+    @classmethod
+    def poll(cls, context):
+        if DIRS.assets is None:
+            return False
+        try:
+            ab = get_ab_settings(context)
+            return not task_is_running(ab, PREVIEW_DOWNLOAD_TASK_NAME)
+        except (AttributeError, RuntimeError):
+            return False
+
     def execute(self, context):
+        if DIRS.assets is None:
+            self.report({"ERROR"}, "Set the library folder in Asset Bridge preferences first.")
+            return {"CANCELLED"}
+
         ab = get_ab_settings(context)
+        if task_is_running(ab, PREVIEW_DOWNLOAD_TASK_NAME):
+            report_message("INFO", "Asset previews are already downloading.")
+            return {"CANCELLED"}
 
         assets = get_asset_lists().all_assets
 
         if not self.reload:
-            previews = {p.replace(".png", "") for p in os.listdir(DIRS.previews)}
+            existing = os.listdir(DIRS.previews) if DIRS.previews.is_dir() else []
+            previews = {p.replace(".png", "") for p in existing}
             assets = {k: v for k, v in assets.items() if k not in previews}
 
         if self.test_number != -1:
-            # Pick 10 items from the list, rather than downloading all of them
             assets = dict(islice(assets.items(), self.test_number))
 
         if not assets:
@@ -56,107 +104,115 @@ class AB_OT_download_previews(ButtonDescription, Operator):
             return {"CANCELLED"}
 
         task = ab.new_task(name=PREVIEW_DOWNLOAD_TASK_NAME)
+        task_key = task.task_key
         progress = task.new_progress(len(assets))
         progress.message = "Connecting to the server..."
 
         def download_all_previews():
-            """Download each preview on a separate thread to improve the speed.
-            Ideally I could use multiprocessing here as well as Threading, but that doesn't seem to play nicely
-            with Blender, and while I'm sure it *could* work, I can't be bothered figuring it out."""
-
-            # Checked here, not in execute(): waiting for an answer must not freeze the interface
+            """Runs on a daemon thread; only plain Python data crosses threads here."""
             if not check_internet():
                 report_message(
                     "ERROR",
                     "Cannot download the asset previews as there is no internet connection",
                     main_thread=True,
                 )
-                run_in_main_thread(task.finish)
+                run_in_main_thread(finish_task_by_key, args=(ab, task_key))
                 return
 
             names = set(assets.keys())
-            finished = False
+            names_lock = Lock()
+            state = {"finished": False}
             failures = []
 
             def download_preview(asset: AssetListItem):
-                """Download a single preview and increment the progress"""
                 if progress.cancelled:
                     return
                 try:
-                    asset.download_preview()
-                except OSError as e:
-                    failures.append(asset.ab_idname)
-                    # A server that is down fails every preview: report only the first few.
-                    if len(failures) <= MAX_REPORTED_FAILURES:
-                        report_message(
-                            severity="ERROR",
-                            message=f"Could not download the preview for {asset.ab_idname}:\n{e}",
-                            main_thread=True,
-                        )
-                progress.increment()
-                names.remove(asset.ab_idname)
+                    try:
+                        asset.download_preview()
+                    except Exception as e:
+                        with names_lock:
+                            failures.append(asset.ab_idname)
+                            failure_count = len(failures)
+                        # A server that is down fails every preview: report only the first few.
+                        if failure_count <= MAX_REPORTED_FAILURES:
+                            report_message(
+                                severity="ERROR",
+                                message=f"Could not download the preview for {asset.ab_idname}:\n{e}",
+                                main_thread=True,
+                            )
+                finally:
+                    progress.increment()
+                    with names_lock:
+                        names.discard(asset.ab_idname)
 
             def update_message():
-                """Update the message with a random preview name.
-                (Its mainly aesthetic, but also good for knowing which preview is taking so long)"""
-                if not names:
-                    return
-                # random.
-                random.seed(len(assets) / len(list(names)))
-                progress.message = f"(1/2) Downloading: {choice(list(names))}.png"
-                if not finished:
-                    return 0.01
+                if not _module_enabled or progress.cancelled:
+                    _timers.discard(update_message)
+                    return None
+                with names_lock:
+                    remaining = sorted(names)
+                if state["finished"] or not remaining:
+                    if state["finished"]:
+                        _timers.discard(update_message)
+                        return None
+                    # Still waiting for the last in-flight downloads to finish.
+                    return 0.05
+                # Deterministic label from a locked snapshot; no global RNG seeding.
+                progress.message = f"(1/2) Downloading: {remaining[0]}.png"
+                return 0.05
 
-            run_in_main_thread(bpy.app.timers.register, (update_message,))
+            run_in_main_thread(_register_timer, args=(update_message, 0.01))
 
             start = perf_counter()
+            download_queue = Queue()
+            for asset_item in assets.values():
+                download_queue.put(asset_item)
 
-            # Start 40 threads, each downloading previews from a queue.
-            # Not sure if this is an optimal number for all machines, or just mine.
-            target_threads = 10
-
-            download_queue = deque(assets.values())
-
-            @report_exceptions(main_thread=True)
             def download_previews():
-                """Continuously download previews until the queue is empty"""
-                while download_queue:
-                    asset = download_queue.pop()
-                    download_preview(asset)
+                """Worker loop: atomic Queue.get_nowait() avoids empty-queue pop races."""
+                while True:
+                    try:
+                        item = download_queue.get_nowait()
+                    except Empty:
+                        return
+                    download_preview(item)
 
-            threads: list[Thread] = []
-
-            # Start the target number of threads
-            for _ in range(target_threads):
-                thread = Thread(target=download_previews)
+            threads = [Thread(target=download_previews, daemon=True) for _ in range(WORKER_THREADS)]
+            for thread in threads:
                 thread.start()
-                threads.append(thread)
-
             for thread in threads:
                 thread.join()
 
-            finished = True
+            state["finished"] = True
+            with names_lock:
+                failure_count = len(failures)
+
             if progress.cancelled:
                 report_message("INFO", message="Download cancelled.", main_thread=True)
-                run_in_main_thread(task.finish)
+                run_in_main_thread(finish_task_by_key, args=(ab, task_key))
                 return
 
-            run_in_main_thread(task.finish)
-            if len(failures) > MAX_REPORTED_FAILURES:
+            run_in_main_thread(finish_task_by_key, args=(ab, task_key))
+            if failure_count > MAX_REPORTED_FAILURES:
                 report_message(
                     "ERROR",
-                    message=f"{len(failures)} previews could not be downloaded. Check your connection and try again.",
+                    message=f"{failure_count} previews could not be downloaded. Check your connection and try again.",
                     main_thread=True,
                 )
             report_message(
                 "INFO",
-                message=f"Downloaded {len(assets) - len(failures)} asset previews in {perf_counter() - start:.2f}s",
+                message=f"Downloaded {len(assets) - failure_count} asset previews in {perf_counter() - start:.2f}s",
                 main_thread=True,
             )
 
-            run_in_main_thread(bpy.ops.asset_bridge.create_dummy_assets)
+            def chain_dummy_assets():
+                op_create_dummy_assets.mark_preview_chain()
+                bpy.ops.asset_bridge.create_dummy_assets("EXEC_DEFAULT")
 
-        # Download the previews on a separate thread to avoid freezing the UI
-        thread = Thread(target=download_all_previews)
+            run_in_main_thread(chain_dummy_assets)
+
+        # Download the previews on a daemon thread to avoid blocking Blender exit or UI
+        thread = Thread(target=download_all_previews, daemon=True)
         thread.start()
         return {"FINISHED"}

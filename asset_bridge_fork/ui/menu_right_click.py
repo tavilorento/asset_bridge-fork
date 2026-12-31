@@ -10,8 +10,11 @@ def draw_context_options(self, context):
     if not AB_PT_asset_info.poll(context):
         return
 
+    selected = get_ab_settings(context).selected_asset
+    urls = selected.get_high_res_urls() if selected else []
+    if not urls:
+        return
     layout.separator()
-    urls = get_ab_settings(context).selected_asset.get_high_res_urls()
     row = layout.row(align=True)
     row.enabled = bool(urls)
     text = f"Show High Res Preview{'s' if len(urls) > 1 else ''}"
@@ -19,9 +22,24 @@ def draw_context_options(self, context):
     row.operator(AB_OT_view_high_res_previews.bl_idname, text=text)
 
 
+_registered = False
+
+
 def register():
-    bpy.types.ASSETBROWSER_MT_context_menu.append(draw_context_options)
+    global _registered
+    if not _registered:
+        try:
+            bpy.types.ASSETBROWSER_MT_context_menu.append(draw_context_options)
+            _registered = True
+        except (RuntimeError, TypeError):
+            pass
 
 
 def unregister():
-    bpy.types.ASSETBROWSER_MT_context_menu.remove(draw_context_options)
+    global _registered
+    try:
+        bpy.types.ASSETBROWSER_MT_context_menu.remove(draw_context_options)
+    except (RuntimeError, ValueError, TypeError):
+        # Already removed or not registered.
+        pass
+    _registered = False

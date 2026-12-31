@@ -1,16 +1,20 @@
 import csv
-from threading import Thread
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from collections import OrderedDict
 
 from ...helpers import http
 from ..asset_types import AssetList
 from ..asset_utils import register_asset_list
-from ...helpers.math import roundup
 from .acg_asset_list_item import ACG_AssetListItem
+
+MAX_ACG_WORKERS = 8
+MAX_PAGE_SIZE = 500
 
 
 class ACG_AssetList(AssetList):
 
+    item_class = ACG_AssetListItem
     name = "ambient_cg"
     label = "Ambient CG"
     assets: OrderedDict[str, ACG_AssetListItem] = OrderedDict()
@@ -44,69 +48,64 @@ class ACG_AssetList(AssetList):
         base_url = "https://ambientcg.com/api/v2/full_json"
         url = f"{base_url}?include={','.join(params)}"
 
-        # Get total number of assets
-        initial_url = f"{base_url}?limit=5000"
+        # Get total number of assets with a tiny count probe (limit=1).
+        initial_url = f"{base_url}?limit=1"
         result = http.get_json(initial_url, timeout=60)
-        total = result["numberOfResults"]
+        total = int(result["numberOfResults"])
         page_size = int(result["searchQuery"]["limit"])
-        # page_size = result["searchQuery"]["limit"]
+        if not (1 <= page_size <= MAX_PAGE_SIZE):
+            raise ValueError(f"Invalid ambientCG page size: {page_size} (expected 1..{MAX_PAGE_SIZE})")
+        if total < 0:
+            raise ValueError(f"Invalid ambientCG asset count: {total}")
 
         quality_data = {}
-        threads: list[Thread] = []
+        all_data = {}
+        data_lock = Lock()
         errors = []
 
-        def in_thread(function):
-            """Run a function in a thread, keeping its error to raise once every thread is done."""
-            def run(*args):
-                try:
-                    function(*args)
-                except Exception as error:
-                    errors.append(error)
-            return run
-
-        @in_thread
         def get_csv_data():
             csv_url = "https://ambientcg.com/api/v2/downloads_csv"
-
             first = True
             for row in csv.reader(http.iter_lines(csv_url, timeout=60)):
                 if first:
                     first = False
                     continue
-                levels = quality_data.get(row[0], {})
-                levels[row[1]] = {"size": int(row[3]), "file_type": row[2]}
-                quality_data[row[0]] = levels
+                if len(row) < 4:
+                    continue
+                try:
+                    size = int(row[3])
+                except (ValueError, TypeError):
+                    continue
+                with data_lock:
+                    levels = quality_data.get(row[0], {})
+                    levels[row[1]] = {"size": size, "file_type": row[2]}
+                    quality_data[row[0]] = levels
 
-        thread = Thread(target=get_csv_data)
-        thread.start()
-        threads.append(thread)
-
-        all_data = {}
-
-        @in_thread
         def get_asset_data(offset):
-            """Send a request to get the info for 100 assets with the given offset (in number of assets)"""
+            """Fetch one page of assets at offset."""
             page_url = f"{url}&offset={offset}&limit={page_size}"
             retval = http.get_json(page_url, timeout=60)
             assets = {a["assetId"]: a for a in retval["foundAssets"]}
-            all_data.update(assets)
+            with data_lock:
+                all_data.update(assets)
 
-        # Iterate through the pages and start a new thread with the request
-        for offset in range(roundup(total, page_size) // page_size):
-            thread = Thread(target=get_asset_data, args=[offset * page_size])
-            thread.start()
-            threads.append(thread)
-
-        # Wait till all threads have finished
-        for thread in threads:
-            thread.join()
+        # Bounded pool: CSV fetch shares the same max_workers=8 pool as page downloads.
+        with ThreadPoolExecutor(max_workers=MAX_ACG_WORKERS, thread_name_prefix="ACGCatalog") as pool:
+            futures = [pool.submit(get_csv_data)]
+            futures += [pool.submit(get_asset_data, offset) for offset in range(0, total, page_size)]
+            for future in futures:
+                try:
+                    future.result()
+                except Exception as error:
+                    errors.append(error)
 
         # An incomplete catalog would silently hide assets, so fail instead
         if errors:
             raise errors[0]
 
         for name, data in quality_data.items():
-            all_data[name]["quality_levels"] = data
+            if name in all_data:
+                all_data[name]["quality_levels"] = data
 
         return all_data
 

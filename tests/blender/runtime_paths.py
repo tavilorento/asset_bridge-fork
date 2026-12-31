@@ -37,8 +37,12 @@ check("prefs/log/download_log/catalog JSON cache all under runtime cache dir",
 check("runtime cache and preview directories exist on startup",
       DIRS.cache.is_dir() and DIRS.previews.is_dir() and DIRS.high_res_previews.is_dir())
 
+env_override = os.environ.get("ASSET_BRIDGE_RUNTIME_DIR")
 bl_user_data = os.environ.get("BLENDER_USER_DATAFILES")
-if bl_user_data:
+if env_override:
+    check("default runtime data_dir honors ASSET_BRIDGE_RUNTIME_DIR override",
+          DIRS.data_dir == Path(env_override))
+elif bl_user_data:
     check("default runtime data_dir resolves under isolated BLENDER_USER_DATAFILES",
           DIRS.data_dir.is_relative_to(Path(bl_user_data)))
 else:

@@ -118,6 +118,9 @@ class PH_Asset(Asset):
             if process.returncode:
                 raise RuntimeError(f"Error setting up Poly Haven asset blend file:\n{out}")
 
+        if hasattr(self.list_item, "invalidate_downloaded_cache"):
+            self.list_item.invalidate_downloaded_cache(self.quality_level)
+
     def import_asset(self, context: Context):
         files = self.get_files()
 

@@ -97,8 +97,8 @@ def download_asset(context, asset, draw=True, location=V(), reload=None):
             task.new_progress(job.size or 1)
     except Exception as error:
         traceback.print_exc()
-        task.cancel(remove=False)
         report_message("ERROR", f"Cannot download {list_item.ab_idname}: {error}")
+        task.cancel(remove=True)
         return task_name
 
     DOWNLOADING[key] = task_name
@@ -124,9 +124,9 @@ def download_asset(context, asset, draw=True, location=V(), reload=None):
             DOWNLOADING.pop(key, None)
         if task is not None and not task.cancelled:
             if job.error is not None:
-                task.cancel(remove=False)
                 print(job.traceback)
                 report_message("ERROR", f"Error downloading {list_item.ab_idname}:\n{job.traceback}")
+                task.cancel(remove=True)
             else:
                 task.finish(remove=False)
         force_ui_update(area_types="VIEW_3D")
@@ -137,12 +137,39 @@ def download_asset(context, asset, draw=True, location=V(), reload=None):
 
 
 @bpy.app.handlers.persistent
-def clear_import_timers(_=None):
-    """Do not apply delayed imports to another .blend file or disabled add-on."""
+def clear_import_timers(_=None, *, resolve_tasks=True):
+    """Do not apply delayed imports to another .blend file or disabled add-on.
+
+    resolve_tasks must be False during module unregister() because kit auto_load
+    unregisters the AssetTask PropertyGroup classes before calling module unregister hooks.
+    """
     for callback in tuple(_import_timers):
         if bpy.app.timers.is_registered(callback):
             bpy.app.timers.unregister(callback)
     _import_timers.clear()
+
+    if resolve_tasks:
+        # Called from load_pre (classes still registered): finish/remove tracked tasks.
+        # Removing from a CollectionProperty invalidates sibling wrappers, so collect keys
+        # first and re-resolve each task freshly on every iteration.
+        for wm in list(getattr(bpy.data, "window_managers", ())):
+            try:
+                ab = wm.asset_bridge
+                keys = [t.task_key or t.name for t in list(ab.tasks)]
+            except (AttributeError, ReferenceError):
+                continue
+            for key in keys:
+                try:
+                    task = None
+                    for candidate in ab.tasks:
+                        if (candidate.task_key or candidate.name) == key:
+                            task = candidate
+                            break
+                    if task is not None:
+                        task.finish(remove=True)
+                except (ReferenceError, RuntimeError):
+                    pass
+
     DOWNLOADING.clear()
     _download_waiters.clear()
     # File workers cannot be forcibly killed. Retain them to prevent duplicate
@@ -155,7 +182,8 @@ def register():
 
 
 def unregister():
-    clear_import_timers()
+    # Classes are already unregistered by auto_load here; do not touch AssetTask RNA.
+    clear_import_timers(resolve_tasks=False)
     if clear_import_timers in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(clear_import_timers)
 
