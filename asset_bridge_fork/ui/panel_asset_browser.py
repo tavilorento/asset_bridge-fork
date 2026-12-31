@@ -119,7 +119,7 @@ class AB_PT_asset_info(Panel, AssetBrowserPanel):
             box.separator()
             return
 
-        if not hasattr(DIRS, "assets"):
+        if DIRS.assets is None:
             box = layout.box()
             box.alert = True
             box.label(text="Set the library folder in Asset Bridge preferences.", icon="ERROR")

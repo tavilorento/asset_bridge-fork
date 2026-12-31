@@ -90,7 +90,7 @@ def depsgraph_update_pre_handler(scene: Scene, _):
 def _process_scene_imports(scene: Scene, _):
     """Check if an asset has been dragged from the asset browser"""
 
-    if bpy.app.background or not hasattr(DIRS, "assets"):
+    if bpy.app.background or DIRS.assets is None:
         return
 
     quality = get_asset_quality(bpy.context)

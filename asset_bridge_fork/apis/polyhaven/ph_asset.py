@@ -7,7 +7,7 @@ from bpy.types import Context
 from ..asset_types import Asset
 from ..asset_types import AssetListItem as PH_AssetListItem
 from ..asset_utils import (HDRI, MODEL, MATERIAL, import_hdri, import_model, download_file, import_material,
-                           file_name_from_url)
+                           file_name_from_url, validate_file_name)
 from ...helpers.process import new_blender_process
 
 if TYPE_CHECKING:
@@ -74,19 +74,30 @@ class PH_Asset(Asset):
 
         urls = self.get_files_to_download(self.quality_level)
         urls = [f["url"] for f in urls]
-        paths: list[Path] = []
+
+        # Plan unique destination filenames up front so parallel downloads never overwrite
+        # each other, and validate every name before starting any download.
+        plan = []
+        used_names = set()
         for url in urls:
-            if self.type == MODEL and not url.endswith(".blend"):
-                paths.append(self.download_dir / "textures")
-            else:
-                paths.append(self.download_dir)
+            is_blend = file_name_from_url(url).lower().endswith(".blend")
+            folder = self.download_dir if (self.type != MODEL or is_blend) else self.download_dir / "textures"
+            base_name = f"{self.name}.blend" if is_blend else file_name_from_url(url)
+            name = validate_file_name(base_name)
+            counter = 1
+            while name.lower() in used_names:
+                stem = Path(base_name).stem
+                suffix = Path(base_name).suffix
+                name = validate_file_name(f"{stem}_{counter}{suffix}")
+                counter += 1
+            used_names.add(name.lower())
+            plan.append((folder, url, name))
 
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="AssetBridgeFile") as pool:
             futures = []
-            for path, url in zip(paths, urls):
-                path.mkdir(parents=True, exist_ok=True)
-                name = file_name_from_url(url) if not url.endswith(".blend") else self.name + ".blend"
-                futures.append(pool.submit(download_file, url, path, name))
+            for folder, url, name in plan:
+                folder.mkdir(parents=True, exist_ok=True)
+                futures.append(pool.submit(download_file, url, folder, name))
             for future in futures:
                 future.result()
 

@@ -189,13 +189,13 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{server.server_address[1]}"
 
 with tempfile.TemporaryDirectory() as folder:
-    path = asset_utils.download_file(f"{base}/ok", Path(folder) / "new_folder", "file.bin")
+    path = asset_utils.download_file(f"{base}/ok", Path(folder) / "new_folder", "file.bin", allow_local_http=True)
     check("download_file returns the path", path == Path(folder) / "new_folder" / "file.bin")
     check("download_file writes everything", path.read_bytes() == PAYLOAD)
 
     for url, expected in (("/gone", ConnectionError), ("/busy", constants.ServerError503)):
         try:
-            asset_utils.download_file(base + url, Path(folder), "x.bin")
+            asset_utils.download_file(base + url, Path(folder), "x.bin", allow_local_http=True)
             got = None
         except Exception as error:
             got = type(error)

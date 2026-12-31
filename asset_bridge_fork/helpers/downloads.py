@@ -13,6 +13,22 @@ INCOMPLETE_MARKER = ".asset_bridge-incomplete"
 BACKUP_SUFFIX = ".asset_bridge-old"
 
 
+def validate_file_name(file_name) -> str:
+    """Return file_name if it is a single safe filename (no paths, traversal, NUL or ADS)."""
+    name = "" if file_name is None else str(file_name)
+    if (
+        not name
+        or name in {".", ".."}
+        or ".." in name
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+        or ":" in name
+    ):
+        raise ValueError(f"Unsafe file name: {file_name!r}")
+    return name
+
+
 def _retry(action, *args):
     """Renderers can briefly keep a texture file open during reload, so retry a locked file."""
     for attempt in range(10):

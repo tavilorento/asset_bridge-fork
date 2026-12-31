@@ -3,6 +3,7 @@ import math
 from pathlib import Path
 from time import perf_counter
 from typing import Dict, Literal, Type
+from urllib.parse import unquote, urlsplit
 
 import bpy
 from bpy.types import Material, Node, NodeGroup, Object
@@ -16,6 +17,7 @@ from ..previews import load_icon
 from ..settings import get_ab_scene_settings
 from ..ui.ui_helpers import dpifac
 from ..helpers import http
+from ..helpers.downloads import validate_file_name
 from .asset_types import AssetList
 
 HDRI = "hdri"
@@ -60,18 +62,30 @@ def register_asset_list(new_list: Type[AssetList]):
 
 
 def file_name_from_url(url: str) -> str:
-    """Extract the file name from a URL"""
-    return url.split("/")[-1].split("?")[0]
+    """Extract the file name from a URL (query and fragment stripped)."""
+    path = urlsplit(str(url)).path
+    return unquote(path.rstrip("/").split("/")[-1])
 
 
-def download_file(url: str, download_dir: Path, file_name: str = ""):
+def download_file(
+    url: str,
+    download_dir: Path,
+    file_name: str = "",
+    *,
+    allow_local_http: bool = False,
+    max_bytes=None,
+    timeout=http.DEFAULT_TIMEOUT,
+):
     """Download a file from the provided url into the given directory, and return its path.
-    The file only appears once it is complete."""
+    The file only appears once it is complete. file_name must be a single safe filename."""
     download_dir = Path(download_dir)
-    file_name = file_name or file_name_from_url(url)
+    file_name = validate_file_name(file_name or file_name_from_url(url))
 
     try:
-        return http.download_to(url, download_dir / file_name)
+        kwargs = {"allow_local_http": allow_local_http, "timeout": timeout}
+        if max_bytes is not None:
+            kwargs["max_bytes"] = max_bytes
+        return http.download_to(url, download_dir / file_name, **kwargs)
     except http.HttpError as error:
         FILES.download_log.parent.mkdir(parents=True, exist_ok=True)
         with open(FILES.download_log, "w") as f:
@@ -433,7 +447,7 @@ def import_model(context, blend_file, name, link_method="APPEND_REUSE"):
         empty.instance_type = "COLLECTION"
         empty.instance_collection = collection
         to_collection.objects.link(empty)
-        empty.empty_display_size = math.hypot(*list(collection.objects[0].dimensions))
+        empty.empty_display_size = math.hypot(*list(collection.objects[0].dimensions)) if collection.objects else 1.0
         empty.select_set(True)
         final_obj = empty
         retval = empty

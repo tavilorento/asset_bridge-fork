@@ -33,7 +33,7 @@ args = sys.argv[sys.argv.index("--") + 1 :]
 args = parser.parse_args(args)
 
 asset_list = get_asset_lists()[args.asset_list_name]
-with open(FILES.prefs, "r") as f:
+with open(FILES.prefs, "r", encoding="utf-8") as f:
     lib_path = json.load(f)["lib_path"]
 DIRS.update(lib_path)
 progress_file = DIRS.dummy_assets / f"{asset_list.name}_progress.txt"

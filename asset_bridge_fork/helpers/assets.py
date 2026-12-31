@@ -205,6 +205,9 @@ def import_asset(context: Context, asset: Asset, location: V = V(), material_slo
             for i, obj in enumerate(imported.objects):
                 update_settings(obj, index=i)
                 obj.location += location
+        elif isinstance(imported, Object) and imported.instance_type == "COLLECTION":
+            # LINK mode model: the instance-collection Empty is the placed root object.
+            imported.location += location
     except Exception as e:
         # This is needed so that the errors are shown to the user.
         traceback.print_exc()
@@ -212,6 +215,20 @@ def import_asset(context: Context, asset: Asset, location: V = V(), material_slo
         return None
     bpy.ops.ed.undo_push()
     return imported
+
+
+def run_on_completion(asset, imported, on_completion):
+    """Run a post-import callback, reporting any exception to the user in the UI."""
+    if on_completion is None:
+        return
+    try:
+        on_completion(imported)
+    except Exception as e:
+        traceback.print_exc()
+        report_message(
+            "ERROR",
+            f"Error finishing import of {asset.list_item.ab_idname}:\n{format_traceback(e)}",
+        )
 
 
 def download_and_import_asset(
@@ -267,8 +284,7 @@ def download_and_import_asset(
         try:
             imported = import_asset(context, asset, location, material_slot)
             if imported is not None:
-                if on_completion:
-                    on_completion(imported)
+                run_on_completion(asset, imported, on_completion)
             elif on_cancel:
                 on_cancel()
         finally:

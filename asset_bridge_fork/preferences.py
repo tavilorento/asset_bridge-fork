@@ -16,6 +16,7 @@ from .constants import (
     ASSET_LIB_NAME,
     CHECK_NEW_ASSETS_TASK_NAME,
     PREVIEW_DOWNLOAD_TASK_NAME,
+    write_json_atomic,
 )
 from .helpers.prefs import get_prefs
 from .ui.ui_helpers import wrap_text, draw_inline_prop, draw_inline_column, draw_prefs_section, draw_download_previews
@@ -63,19 +64,28 @@ class ABAddonPreferences(AddonPreferences):
 
         default_info_contents = {"version": ASSET_LIB_VERSION}
 
+        resolved_path = Path(bpy.path.abspath(str(new_path))).expanduser().resolve()
+
         # temporarily initialize a new files class at the new location to get the library info file
         temp_files = FILES.__class__()
-        lib_info_file = temp_files.update(Path(new_path)).lib_info
+        lib_info_file = temp_files.update(resolved_path).lib_info
 
         # Deal with potential future versions of the library
         if lib_info_file.exists():
-            with open(lib_info_file, "r") as f:
-                try:
+            try:
+                with open(lib_info_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                except json.JSONDecodeError as e:
-                    print(e)
-                    data = default_info_contents
-            version = data["version"]
+                version = data["version"]
+                if (
+                    not isinstance(version, (list, tuple))
+                    or len(version) < 2
+                    or not all(isinstance(v, int) and not isinstance(v, bool) for v in version[:2])
+                ):
+                    raise ValueError(f"Invalid library version format: {version!r}")
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                print(e)
+                data = default_info_contents
+                version = default_info_contents["version"]
 
             # Breaking update
             if version[0] > ASSET_LIB_VERSION[0]:
@@ -89,10 +99,9 @@ class ABAddonPreferences(AddonPreferences):
             elif version[1] > ASSET_LIB_VERSION[1] and not version[0] < ASSET_LIB_VERSION[0]:
 
                 def confirm():
-                    with open(lib_info_file, "w") as f:
-                        json.dump(default_info_contents, f, indent=2)
+                    write_json_atomic(lib_info_file, default_info_contents)
 
-                    self.lib_path = new_path
+                    self.lib_path = str(resolved_path)
 
                 message = """This folder has been used by a newer version of this addon,
                 and as such it may not work with the current version.
@@ -101,13 +110,12 @@ class ABAddonPreferences(AddonPreferences):
                 return
 
         # Update referenecs
-        self.lib_path_storage = str(new_path)
-        DIRS.update(new_path)
+        self.lib_path_storage = str(resolved_path)
+        DIRS.update(resolved_path)
         ensure_bl_asset_library_exists()
 
-        # write to the config file
-        with open(FILES.lib_info, "w") as f:
-            json.dump(default_info_contents, f, indent=2)
+        # write to the library info file
+        write_json_atomic(FILES.lib_info, default_info_contents)
 
     lib_path: StringProperty(
         name="External Downloads path",
@@ -251,7 +259,7 @@ class ABAddonPreferences(AddonPreferences):
                 return
 
             all_assets = lists_obj.all_assets
-            preview_files = os.listdir(DIRS.previews)
+            preview_files = os.listdir(DIRS.previews) if DIRS.previews.is_dir() else []
             first_time = len(preview_files) == 0
             task_steps = task.progress.max if task else 0
 
@@ -270,7 +278,8 @@ class ABAddonPreferences(AddonPreferences):
         row.scale_y = 1.5
         asset_lists = get_asset_lists()
 
-        dummy_blends = [f for f in DIRS.dummy_assets.iterdir() if f.suffix == ".blend"]
+        dummy_dir = DIRS.dummy_assets
+        dummy_blends = [f for f in dummy_dir.iterdir() if f.suffix == ".blend"] if dummy_dir and dummy_dir.is_dir() else []
 
         if (task := ab.tasks.get(CHECK_NEW_ASSETS_TASK_NAME)) and task.progress:
             task.draw_progress(row)
@@ -383,7 +392,7 @@ def restore_library_path(prefs):
     candidates = [prefs.lib_path]
     if FILES.prefs.is_file():
         try:
-            data = json.loads(FILES.prefs.read_text())
+            data = json.loads(FILES.prefs.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 candidates.append(data.get("lib_path", ""))
         except (OSError, ValueError):

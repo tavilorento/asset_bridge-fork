@@ -1,9 +1,8 @@
 import os
-import json
 from threading import Thread
 from collections import OrderedDict
 
-from .constants import DIRS
+from .constants import DIRS, write_json_atomic
 from .helpers.process import format_traceback
 from .apis.asset_types import AssetList, AssetListItem
 from .operators.op_report_message import report_message
@@ -85,8 +84,7 @@ class AllAssetLists():
         # This is very slow, so only do it when needed to prevent long register times.
         if not data:
             list_file = DIRS.cache / (asset_list.name + ".json")
-            with open(list_file, "w") as f:
-                json.dump(asset_list_data, f, indent=2)
+            write_json_atomic(list_file, asset_list_data)
 
         return asset_list
 
@@ -112,7 +110,11 @@ class AllAssetLists():
 
     def new_assets_available(self):
         """Return the number of assets that still need to be downloaded"""
-        preview_names = {os.path.splitext(os.path.basename(p))[0] for p in os.listdir(DIRS.previews)}
+        preview_names = (
+            {os.path.splitext(os.path.basename(p))[0] for p in os.listdir(DIRS.previews)}
+            if DIRS.previews.is_dir()
+            else set()
+        )
         asset_names = set(self.all_assets.keys())
         difference = asset_names - preview_names
         return len(difference)

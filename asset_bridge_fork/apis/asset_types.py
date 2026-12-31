@@ -159,7 +159,7 @@ class AssetListItem(ABC):
 
     def is_downloaded(self, quality_level) -> bool:
         """Return whether this asset has been downloaded at a certain quality level"""
-        if not hasattr(DIRS, "assets") or not quality_level or quality_level == "NONE":
+        if DIRS.assets is None or not quality_level or quality_level == "NONE":
             return False
         quality_dir = self.downloads_dir / quality_level
         if (quality_dir / INCOMPLETE_MARKER).exists():

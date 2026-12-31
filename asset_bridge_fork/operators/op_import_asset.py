@@ -61,7 +61,7 @@ class AB_OT_import_asset(Operator):
     material_slot_index: IntProperty(default=-1, options={"HIDDEN"})
 
     def execute(self, context):
-        if not hasattr(DIRS, "assets"):
+        if DIRS.assets is None:
             self.report({"ERROR"}, "Set the library folder in Asset Bridge preferences first.")
             return {"CANCELLED"}
         # Find 3D coordinates of the point under the mouse cursor
