@@ -63,14 +63,25 @@ def register():
             module.register()
 
 def unregister():
-    for cls in reversed(ordered_classes):
-        bpy.utils.unregister_class(cls)
+    # Reverse of register(): remove the properties that point at the property
+    # groups first, then unregister the classes. Each step is guarded so one
+    # failing hook/class never prevents the rest from being unregistered.
+    import traceback
 
-    for module in modules:
+    for module in reversed(modules or []):
         if module.__name__ == __name__:
             continue
         if hasattr(module, "unregister"):
-            module.unregister()
+            try:
+                module.unregister()
+            except Exception:
+                traceback.print_exc()
+
+    for cls in reversed(ordered_classes or []):
+        try:
+            bpy.utils.unregister_class(cls)
+        except Exception:
+            traceback.print_exc()
 
 
 # Import modules

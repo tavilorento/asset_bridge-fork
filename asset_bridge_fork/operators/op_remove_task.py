@@ -1,7 +1,7 @@
 from bpy.props import StringProperty
 from bpy.types import Operator
 
-from ..settings import AssetTask, get_ab_settings
+from ..settings import AssetTask, find_task, get_ab_settings
 
 
 class AB_OT_remove_task(Operator):
@@ -14,10 +14,13 @@ class AB_OT_remove_task(Operator):
 
     def execute(self, context):
         if not self.name:
-            raise ValueError("No task name specified")
+            return {"CANCELLED"}
 
         ab = get_ab_settings(context)
-        task: AssetTask = ab.tasks[self.name]
+        # find_task uses ab.tasks.get(name) (plus unique task_key match); never raises KeyError.
+        task: AssetTask = find_task(ab, self.name)
+        if task is None:
+            return {"CANCELLED"}
 
         task.finish(remove=True)
         return {"FINISHED"}

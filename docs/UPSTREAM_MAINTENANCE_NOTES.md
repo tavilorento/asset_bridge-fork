@@ -1,3 +1,5 @@
+> **Historical document — applies only to the older `2.2.5-maintenance` build (module name `asset_bridge`), not the current Asset Bridge Fork.** The current fork lives in `asset_bridge_fork/`, points its updater at `tavilorento/asset_bridge-fork`, uses the stdlib HTTP helper and addon-kit tooling, and runs the plain and Blender test suites in `tests/plain/` and `tests/blender/` (see `README.md`). Details below such as `COPYING`, the upstream updater target, module name `asset_bridge`, bundled Requests warnings and the Python 3.12 unittest counts refer only to that old maintenance archive.
+
 # Asset Bridge 2.2.5 — maintenance build 1
 
 This is an unofficial maintenance fork of Andrew Stevenson's Asset Bridge,

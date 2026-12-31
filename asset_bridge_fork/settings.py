@@ -1,6 +1,6 @@
-# from __future__ import annotations
 from time import time_ns, perf_counter
 from typing import TYPE_CHECKING, OrderedDict
+from uuid import uuid4
 
 import bpy
 from bpy.props import (FloatVectorProperty, IntProperty, BoolProperty, EnumProperty, FloatProperty, StringProperty,
@@ -12,21 +12,19 @@ from .helpers.progress import Progress
 from .helpers.compatibility import supports_material_displacement, set_displacement_method
 
 
-def add_progress(cls, name):
-    """Add a two properties to the given class; one that can be set by the addon, and one that can be shown in the UI
-    This allows for a standard progress look across the addon."""
-    kwargs = {"name": "Downloading:", "subtype": "PERCENTAGE", "min": 0, "max": 100, "precision": 0}
-    cls.__annotations__[name] = FloatProperty(**kwargs)
-    ui_kwargs = kwargs.copy()
-    ui_kwargs["set"] = lambda self, value: None
-    ui_kwargs["get"] = lambda self: getattr(self, name)
-    cls.__annotations__[f"ui_{name}"] = FloatProperty(**ui_kwargs)
-    cls.__annotations__[f"{name}_active"] = BoolProperty()
+def _progress_get(self):
+    return getattr(self, "progress_prop")
+
+
+def _progress_set(self, value):
+    # Read-only UI mirror; downloads update progress_prop via Progress.
+    pass
 
 
 # This is needed to prevent the dynamic enum bug that causes the label of the enum items to go weird:
 # https://github.com/3dninjas/3dn-bip/issues/51
 _item_map = dict()
+_TASK_PROGRESS_BY_WM = {}
 
 
 def _make_item(id, name, descr, icon="", number=0):
@@ -40,6 +38,14 @@ class AssetTask(PropertyGroup):
     """Keeps track of some progress needed for asset bridge"""
 
     name: StringProperty()
+    task_key: StringProperty(default="", options={"HIDDEN", "SKIP_SAVE"})
+
+    progress_prop: FloatProperty(name="Downloading:", subtype="PERCENTAGE", min=0, max=100, precision=0)
+    ui_progress_prop: FloatProperty(
+        name="Downloading:", subtype="PERCENTAGE", min=0, max=100, precision=0,
+        get=_progress_get, set=_progress_set,
+    )
+    progress_prop_active: BoolProperty()
 
     start_time: FloatProperty(default=0)
 
@@ -53,26 +59,50 @@ class AssetTask(PropertyGroup):
 
     finished: BoolProperty()
 
-    progress: Progress = property(
-        lambda self: get_ab_settings(bpy.context).tasks_progress.get(self.name),
-        lambda self, value: get_ab_settings(bpy.context).tasks_progress.update({self.name: value}),
-    )
+    def _store_key(self) -> str:
+        return self.task_key or self.name
+
+    def _get_progress(self) -> Progress:
+        try:
+            return get_ab_settings(bpy.context).tasks_progress.get(self._store_key())
+        except ReferenceError:
+            return None
+
+    def _set_progress(self, value: Progress):
+        get_ab_settings(bpy.context).tasks_progress[self._store_key()] = value
+
+    progress: Progress = property(_get_progress, _set_progress)
 
     def remove(self):
-        # A cancelled task is already removed, so a worker finishing afterwards has nothing to do.
-        tasks = get_ab_settings(bpy.context).tasks
-        idx = tasks.find(self.name)
-        if idx >= 0:
-            tasks.remove(idx)
+        # Remove by unique task_key so duplicate display names never remove each other.
+        try:
+            key = self.task_key
+            fallback_name = self.name
+            ab = get_ab_settings(bpy.context)
+        except ReferenceError:
+            return
+        ab.tasks_progress.pop(key or fallback_name, None)
+        tasks = ab.tasks
+        if key:
+            for i, other in enumerate(tasks):
+                if getattr(other, "task_key", "") == key:
+                    tasks.remove(i)
+                    return
+        else:
+            idx = tasks.find(fallback_name)
+            if idx >= 0:
+                tasks.remove(idx)
 
     def cancel(self, remove: bool = True):
-        """Cancel this task. This only marks the task a cancelled, and it is up to the script to interperet that.
-        args:
-            remove (bool): Whether to remove this task after cancelling."""
-        self.cancelled = True
-        self.finished = True
-        if self.progress:
-            self.progress.cancel()
+        """Mark task cancelled and optionally remove it from ab.tasks."""
+        try:
+            progress = self.progress
+            self["_cancelled"] = True
+            self.finished = True
+        except ReferenceError:
+            return
+        if progress is not None:
+            progress.cancel()
         if remove:
             self.remove()
 
@@ -81,15 +111,27 @@ class AssetTask(PropertyGroup):
         return self.progress
 
     def update_progress(self, value: int, message: str = "") -> Progress:
-        self.progress.progress = value
+        progress = self.progress
+        if progress is None:
+            progress = self.new_progress(1)
+        progress.progress = value
         if message:
-            self.progress.message = message
-        return self.progress
+            progress.message = message
+        return progress
 
     def finish(self, remove: bool = True):
-        if self.progress:
-            self.progress.end()
-        self.finished = True
+        try:
+            key = self.task_key or self.name
+            progress = self.progress
+        except ReferenceError:
+            return
+        if progress is not None:
+            progress.end()
+        try:
+            get_ab_settings(bpy.context).tasks_progress.pop(key, None)
+            self.finished = True
+        except ReferenceError:
+            return
         if remove:
             self.remove()
 
@@ -101,11 +143,8 @@ class AssetTask(PropertyGroup):
         if draw_cancel:
             row.scale_x = 1.25
             op = row.operator("asset_bridge.cancel_task", text="", icon="X")
-            op.name = self.name
+            op.name = self.task_key or self.name
             op.bl_description = "Cancel task"
-
-
-add_progress(AssetTask, "progress_prop")
 
 
 def new_show_prop(name: str, default=True):
@@ -161,14 +200,26 @@ class AssetBridgeWmSettings(PropertyGroup):
     if TYPE_CHECKING:
         tasks: OrderedDict[str, AssetTask]
 
-    tasks_progress = {}
+    @property
+    def tasks_progress(self):
+        """Per-settings-instance progress store keyed by AssetTask.task_key.
+
+        Keyed by underlying RNA pointer because PointerProperty attribute access creates
+        fresh Python wrapper objects with separate __dict__s. Never class-shared.
+        """
+        ptr = self.as_pointer()
+        store = _TASK_PROGRESS_BY_WM.get(ptr)
+        if store is None:
+            store = {}
+            _TASK_PROGRESS_BY_WM[ptr] = store
+        return store
 
     def new_task(self, name: str = "") -> AssetTask:
         task = self.tasks.add()
         task.start_time = perf_counter()
-        name = name or str(time_ns())
-        task.name = name
-        self.tasks_progress[name] = None
+        task.name = name or str(time_ns())
+        task.task_key = uuid4().hex
+        self.tasks_progress[task.task_key] = None
         return task
 
     prev_asset_name: StringProperty(default="NONE")
@@ -179,7 +230,6 @@ class AssetBridgeWmSettings(PropertyGroup):
         if not name or name == "NONE":
             return None
         return get_asset_lists().all_assets.get(name, None)
-        return get_asset_lists().all_assets[name]
 
     @property
     def asset_idname(self):
@@ -283,7 +333,7 @@ class AssetBridgeIDSettings(PropertyGroup):
 
     @property
     def asset_list_item(self):
-        return get_asset_lists().all_assets[self.idname]
+        return get_asset_lists().all_assets.get(self.idname)
 
 
 class AssetBridgeMaterialSettings(AssetBridgeIDSettings, PropertyGroup):
@@ -318,6 +368,31 @@ class AssetBridgeMaterialSettings(AssetBridgeIDSettings, PropertyGroup):
     )
 
 
+def find_task(ab: AssetBridgeWmSettings, key_or_name: str):
+    """Resolve a task by unique task_key first, falling back to display name."""
+    if not key_or_name:
+        return None
+    for task in ab.tasks:
+        key = getattr(task, "task_key", "")
+        if key and key == key_or_name:
+            return task
+    return ab.tasks.get(key_or_name)
+
+
+def task_is_running(ab: AssetBridgeWmSettings, name: str) -> bool:
+    """Whether an unfinished, non-cancelled task with the given name is active."""
+    return any(t.name == name and not t.finished and not t.cancelled for t in ab.tasks)
+
+
+def finish_task_by_key(ab: AssetBridgeWmSettings, key: str, *, remove: bool = True):
+    """Main-thread helper: re-resolve a task by key and finish it (never holds raw task RNA)."""
+    task = find_task(ab, key)
+    if task is not None:
+        task.finish(remove=remove)
+        return True
+    return False
+
+
 def get_ab_settings(context: bpy.types.Context) -> AssetBridgeWmSettings:
     """Get the global asset bridge settings, registered to `context.window_manager.asset_bridge`"""
     return context.window_manager.asset_bridge
@@ -341,7 +416,19 @@ def register():
 
 
 def unregister():
-    del bpy.types.WindowManager.asset_bridge
-    del bpy.types.Scene.asset_bridge
-    del bpy.types.ID.asset_bridge
-    del bpy.types.Material.asset_bridge
+    # Clear Python-level progress stores (pure dicts, safe even after classes unregistered).
+    for store in list(_TASK_PROGRESS_BY_WM.values()):
+        store.clear()
+    _TASK_PROGRESS_BY_WM.clear()
+
+    for type_cls in (
+        bpy.types.Material,
+        bpy.types.ID,
+        bpy.types.WindowManager,
+        bpy.types.Scene,
+    ):
+        try:
+            if hasattr(type_cls, "asset_bridge"):
+                del type_cls.asset_bridge
+        except (AttributeError, RuntimeError, TypeError):
+            pass

@@ -40,14 +40,16 @@ def draw_swap_menu_button(layout: UILayout, menu_idname: str, data_block: ID):
 
 
 def draw_asset_levels(data_block: ID, layout: UILayout, label: str = "Change quality level", icon="NONE"):
+    settings = get_asset_settings(data_block)
+    asset_name = settings.idname
+    asset = get_asset_lists().all_assets.get(asset_name)
+    if asset is None:
+        return
+
     row = layout.row(align=True)
-    # row.alignment = "EXPAND"
     row.label(text=label, icon=icon)
 
     layout.separator()
-    settings = get_asset_settings(data_block)
-    asset_name = settings.idname
-    asset = get_asset_lists().all_assets[asset_name]
     for level_id, level_label, _ in asset.ab_quality_levels:
         row = layout.row(align=True)
         if settings.quality_level == level_id:
@@ -64,7 +66,7 @@ class AB_MT_swap_hdri_asset(Menu):
 
     @classmethod
     def poll(self, context):
-        return context.scene.world is not None
+        return context.scene is not None and context.scene.world is not None
 
     def draw(self, context):
         draw_asset_levels(context.scene.world, self.layout, label="Change HDRI quality", icon="WORLD")
@@ -78,9 +80,10 @@ class AB_MT_swap_material_asset(Menu):
     def poll(self, context):
         if not context.object:
             return False
-        if not get_asset_settings(context.object.active_material).is_asset_bridge:
+        mat = context.object.active_material
+        if mat is None:
             return False
-        return context.object.active_material is not None
+        return bool(get_asset_settings(mat).is_asset_bridge)
 
     def draw(self, context):
         draw_asset_levels(context.object.active_material, self.layout, label="Change material quality", icon="MATERIAL")

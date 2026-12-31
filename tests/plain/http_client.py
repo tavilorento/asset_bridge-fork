@@ -84,13 +84,13 @@ server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{server.server_address[1]}"
 
-check("get_json reads and decodes", http.get_json(f"{base}/json") == {"a": [1, 2], "name": "čaj"})
+check("get_json reads and decodes", http.get_json(f"{base}/json", allow_local_http=True) == {"a": [1, 2], "name": "čaj"})
 check("sends its own User-Agent", http.USER_AGENT in Handler.seen_agents and "Python-urllib" not in str(Handler.seen_agents))
-check("iter_lines decodes utf-8", list(http.iter_lines(f"{base}/csv")) == [line + "\n" for line in CSV.splitlines()])
+check("iter_lines decodes utf-8", list(http.iter_lines(f"{base}/csv", allow_local_http=True)) == [line + "\n" for line in CSV.splitlines()])
 
 for path, status in (("/missing", 404), ("/busy", 503)):
     try:
-        http.get_json(f"{base}{path}")
+        http.get_json(f"{base}{path}", allow_local_http=True)
         raised = None
     except http.HttpError as error:
         raised = error
@@ -99,14 +99,14 @@ for path, status in (("/missing", 404), ("/busy", 503)):
 
 start = time.time()
 try:
-    http.get_json(f"{base}/slow", timeout=0.3)
+    http.get_json(f"{base}/slow", timeout=0.3, allow_local_http=True)
     timed_out = False
 except OSError:
     timed_out = True
 check("a slow server times out", timed_out and time.time() - start < 1.5)
 
 try:
-    http.get_json("http://127.0.0.1:1/", timeout=2)
+    http.get_json("http://127.0.0.1:1/", timeout=2, allow_local_http=True)
     refused = False
 except OSError:
     refused = True
@@ -114,18 +114,18 @@ check("a refused connection is an OSError", refused)
 
 with tempfile.TemporaryDirectory() as folder:
     target = Path(folder) / "sub" / "file.bin"
-    result = http.download_to(f"{base}/file", target)
+    result = http.download_to(f"{base}/file", target, allow_local_http=True)
     check("download returns the path", result == target)
     check("download content is exact", target.read_bytes() == BODY)
     check("no .part file left", not list(Path(folder).rglob("*.part")))
 
-    redirected = http.download_to(f"{base}/redirect", Path(folder) / "redirected.bin")
+    redirected = http.download_to(f"{base}/redirect", Path(folder) / "redirected.bin", allow_local_http=True)
     check("redirects are followed", redirected.read_bytes() == BODY)
 
     # An interrupted download must not leave the file behind
     broken = Path(folder) / "broken.bin"
     try:
-        http.download_to(f"{base}/short", broken)
+        http.download_to(f"{base}/short", broken, allow_local_http=True)
         failed = False
     except OSError:
         failed = True
@@ -136,13 +136,13 @@ with tempfile.TemporaryDirectory() as folder:
     keep = Path(folder) / "keep.bin"
     keep.write_bytes(b"old")
     try:
-        http.download_to(f"{base}/missing", keep)
+        http.download_to(f"{base}/missing", keep, allow_local_http=True)
     except http.HttpError:
         pass
     check("a failed download keeps the previous file", keep.read_bytes() == b"old")
 
-check("is_online: a server that answers", http.is_online(f"{base}/json"))
-check("is_online: an error status still counts", http.is_online(f"{base}/missing"))
+check("is_online: a server that answers", http.is_online(f"{base}/json", allow_local_http=True))
+check("is_online: an error status still counts", http.is_online(f"{base}/missing", allow_local_http=True))
 check("is_online: nothing listening", not http.is_online("http://127.0.0.1:1/", timeout=1))
 
 server.shutdown()

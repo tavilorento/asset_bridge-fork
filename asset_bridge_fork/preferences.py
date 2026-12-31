@@ -1,4 +1,3 @@
-import os
 import json
 from pathlib import Path
 
@@ -6,7 +5,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy.types import Menu, UILayout, AddonPreferences
 
-from .api import get_asset_lists
+from .api import get_asset_lists, cached_dir_names
 from .settings import new_show_prop, get_ab_settings
 from .constants import (
     DIRS,
@@ -16,6 +15,7 @@ from .constants import (
     ASSET_LIB_NAME,
     CHECK_NEW_ASSETS_TASK_NAME,
     PREVIEW_DOWNLOAD_TASK_NAME,
+    write_json_atomic,
 )
 from .helpers.prefs import get_prefs
 from .ui.ui_helpers import wrap_text, draw_inline_prop, draw_inline_column, draw_prefs_section, draw_download_previews
@@ -25,6 +25,24 @@ from .ui.panel_3d_viewport import AB_PT_asset_props_viewport
 from .operators.op_show_info import InfoSnippets
 from .ui.panel_asset_browser import AB_PT_asset_info
 from .operators.op_show_popup import show_popup
+
+_popup_timers = set()
+
+
+def _schedule_popup(callback, delay=0.05):
+    """Schedule a popup from outside a property setter via a one-shot tracked timer."""
+    def runner():
+        _popup_timers.discard(runner)
+        callback()
+        return None
+
+    try:
+        bpy.app.timers.register(runner, first_interval=delay)
+        _popup_timers.add(runner)
+    except (RuntimeError, ValueError):
+        _popup_timers.discard(runner)
+        callback()
+    return runner
 from .operators.op_open_folder import AB_OT_open_folder
 from .operators.op_remove_task import AB_OT_remove_task
 from .operators.op_report_message import report_message
@@ -63,54 +81,66 @@ class ABAddonPreferences(AddonPreferences):
 
         default_info_contents = {"version": ASSET_LIB_VERSION}
 
+        resolved_path = Path(bpy.path.abspath(str(new_path))).expanduser().resolve()
+
         # temporarily initialize a new files class at the new location to get the library info file
         temp_files = FILES.__class__()
-        lib_info_file = temp_files.update(Path(new_path)).lib_info
+        lib_info_file = temp_files.update(resolved_path).lib_info
 
         # Deal with potential future versions of the library
         if lib_info_file.exists():
-            with open(lib_info_file, "r") as f:
-                try:
+            try:
+                with open(lib_info_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                except json.JSONDecodeError as e:
-                    print(e)
-                    data = default_info_contents
-            version = data["version"]
+                version = data["version"]
+                if (
+                    not isinstance(version, (list, tuple))
+                    or len(version) < 2
+                    or not all(isinstance(v, int) and not isinstance(v, bool) for v in version[:2])
+                ):
+                    raise ValueError(f"Invalid library version format: {version!r}")
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                print(e)
+                data = default_info_contents
+                version = default_info_contents["version"]
 
             # Breaking update
             if version[0] > ASSET_LIB_VERSION[0]:
                 message = """This folder has been created in a much newer version of the addon,
                 and as such cannot be used by this version of the addon."""
 
-                show_popup(message=message, title="Error", severity="WARNING")
+                _schedule_popup(lambda m=message: show_popup(message=m, title="Error", severity="WARNING"))
                 return
 
             # Major update
             elif version[1] > ASSET_LIB_VERSION[1] and not version[0] < ASSET_LIB_VERSION[0]:
 
-                def confirm():
-                    with open(lib_info_file, "w") as f:
-                        json.dump(default_info_contents, f, indent=2)
-
-                    self.lib_path = new_path
+                def confirm(path=resolved_path, info_file=lib_info_file):
+                    if is_lib_path_invalid(str(path)):
+                        return
+                    write_json_atomic(info_file, default_info_contents)
+                    self.lib_path = str(path)
 
                 message = """This folder has been used by a newer version of this addon,
                 and as such it may not work with the current version.
                 Are you sure you want to continue?"""
-                show_popup(message=message, severity="WARNING", confirm=True, title="Warning!", confirm_func=confirm)
+                _schedule_popup(
+                    lambda m=message, cb=confirm: show_popup(
+                        message=m, severity="WARNING", confirm=True, title="Warning!", confirm_func=cb
+                    )
+                )
                 return
 
         # Update referenecs
-        self.lib_path_storage = str(new_path)
-        DIRS.update(new_path)
+        self.lib_path_storage = str(resolved_path)
+        DIRS.update(resolved_path)
         ensure_bl_asset_library_exists()
 
-        # write to the config file
-        with open(FILES.lib_info, "w") as f:
-            json.dump(default_info_contents, f, indent=2)
+        # write to the library info file
+        write_json_atomic(FILES.lib_info, default_info_contents)
 
     lib_path: StringProperty(
-        name="External Downloads path",
+        name="Library Folder",
         description=" ".join(
             (
                 "The path in which to save the downloaded assets.",
@@ -204,7 +234,11 @@ class ABAddonPreferences(AddonPreferences):
     show_websites: new_show_prop("websites")
     show_contact: new_show_prop("contact")
     show_tasks: new_show_prop("tasks")
-    show_updates: new_show_prop("tasks")
+    show_updates: BoolProperty(
+        name="Updates",
+        description="Show update settings",
+        default=True,
+    )
 
     def format_download_label(self, needed_previews):
         needed_previews = list(needed_previews)
@@ -235,8 +269,9 @@ class ABAddonPreferences(AddonPreferences):
         ab = get_ab_settings(context)
         lists_obj = get_asset_lists()
 
-        # Draw the download previews button/progress bar
-        new_assets_available = lists_obj.new_assets_available()
+        # Draw the download previews button/progress bar (cached listing, no per-frame os.listdir)
+        preview_stems = lists_obj.preview_file_stems()
+        new_assets_available = len(set(lists_obj.all_assets.keys()) - preview_stems)
         # Check if there are new assets/whether they are already downloading
         if PREVIEW_DOWNLOAD_TASK_NAME in ab.tasks.keys() or new_assets_available or not lists_obj.all_initialized:
             task = ab.tasks.get(PREVIEW_DOWNLOAD_TASK_NAME)
@@ -251,15 +286,12 @@ class ABAddonPreferences(AddonPreferences):
                 return
 
             all_assets = lists_obj.all_assets
-            preview_files = os.listdir(DIRS.previews)
-            first_time = len(preview_files) == 0
+            first_time = len(preview_stems) == 0
             task_steps = task.progress.max if task else 0
 
             # Draw info showing the number of previews to download, only if it is not the first time download
             if new_assets_available and task_steps != len(all_assets) and not first_time:
-                needed_previews = set(a.ab_idname for a in all_assets.values()) - {
-                    p.replace(".png", "") for p in preview_files
-                }
+                needed_previews = set(a.ab_idname for a in all_assets.values()) - preview_stems
                 layout.label(text=self.format_download_label(needed_previews))
 
             # Draw the button/progress bar
@@ -270,7 +302,8 @@ class ABAddonPreferences(AddonPreferences):
         row.scale_y = 1.5
         asset_lists = get_asset_lists()
 
-        dummy_blends = [f for f in DIRS.dummy_assets.iterdir() if f.suffix == ".blend"]
+        dummy_dir = DIRS.dummy_assets
+        dummy_blends = [name for name in cached_dir_names(dummy_dir) if name.endswith(".blend")] if dummy_dir and dummy_dir.is_dir() else []
 
         if (task := ab.tasks.get(CHECK_NEW_ASSETS_TASK_NAME)) and task.progress:
             task.draw_progress(row)
@@ -355,7 +388,7 @@ class ABAddonPreferences(AddonPreferences):
 
 class AB_MT_download_previews_menu(Menu):
     bl_idname = "AB_MT_download_previews_menu"
-    bl_label = "Ab Mt Download Previews Menu"
+    bl_label = "Download Options"
 
     def draw(self, context):
         layout = self.layout
@@ -364,14 +397,14 @@ class AB_MT_download_previews_menu(Menu):
         op.bl_description = "Redownload all previews and re setup the asset catalog again (good for debugging)"
         op.reload = True
 
-        # if __IS_DEV__:
-        op = layout.operator(AB_OT_download_previews.bl_idname, icon="FILE_SCRIPT", text="Debug download")
-        op.bl_description = "download a small subset of the assets, for speed"
-        op.reload = True
-        op.test_number = 100
+        if __IS_DEV__:
+            op = layout.operator(AB_OT_download_previews.bl_idname, icon="FILE_SCRIPT", text="Debug download")
+            op.bl_description = "Download a small subset of the assets, for speed"
+            op.reload = True
+            op.test_number = 100
 
-        op = layout.operator(AB_OT_create_dummy_assets.bl_idname, icon="FILE_SCRIPT", text="Debug set-up library")
-        op.bl_description = "Re-setup the asset library file"
+            op = layout.operator(AB_OT_create_dummy_assets.bl_idname, icon="FILE_SCRIPT", text="Debug set-up library")
+            op.bl_description = "Re-setup the asset library file"
 
         op = layout.operator(AB_OT_open_folder.bl_idname, text="Open previews folder", icon="FILE_FOLDER")
         op.bl_description = "Open the folder containing the preview files"
@@ -383,7 +416,7 @@ def restore_library_path(prefs):
     candidates = [prefs.lib_path]
     if FILES.prefs.is_file():
         try:
-            data = json.loads(FILES.prefs.read_text())
+            data = json.loads(FILES.prefs.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 candidates.append(data.get("lib_path", ""))
         except (OSError, ValueError):
@@ -416,3 +449,11 @@ def register():
 def unregister():
     if bpy.app.timers.is_registered(restore_preferences_on_load):
         bpy.app.timers.unregister(restore_preferences_on_load)
+    for cb in list(_popup_timers):
+        try:
+            if bpy.app.timers.is_registered(cb):
+                bpy.app.timers.unregister(cb)
+        except (ValueError, RuntimeError):
+            pass
+        _popup_timers.discard(cb)
+    _popup_timers.clear()

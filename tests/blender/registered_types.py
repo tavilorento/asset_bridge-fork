@@ -97,14 +97,6 @@ OPERATORS = {
             "task_name"
         ]
     ],
-    "asset_bridge.dummy": [
-        "AB_OT_dummy",
-        "Dummy",
-        [
-            "REGISTER"
-        ],
-        []
-    ],
     "asset_bridge.import_asset": [
         "AB_OT_import_asset",
         "Import Asset",
@@ -117,8 +109,7 @@ OPERATORS = {
         "AB_OT_initialize_asset_lists",
         "Get asset lists.",
         [
-            "REGISTER",
-            "UNDO"
+            "REGISTER"
         ],
         [
             "initialize_all"
@@ -271,7 +262,7 @@ PANELS = {
 
 # class name: label
 MENUS = {
-    "AB_MT_download_previews_menu": "Ab Mt Download Previews Menu",
+    "AB_MT_download_previews_menu": "Download Options",
     "AB_MT_swap_hdri_asset": "Swap HDRI quality",
     "AB_MT_swap_material_asset": "Swap material quality",
     "AB_MT_swap_model_asset": "Swap model quality"

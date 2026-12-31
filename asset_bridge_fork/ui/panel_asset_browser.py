@@ -18,12 +18,13 @@ class AB_PT_asset_info(Panel, AssetBrowserPanel):
 
     @classmethod
     def poll(cls, context):
-        if context.area.ui_type != "ASSETS":
+        if context.area is None or context.area.ui_type != "ASSETS":
             return False
         if not context.asset:
             return False
         # In 3.5 the assets can also be viewed in th "All" asset library
-        if ASSET_LIB_NAME != context.area.spaces.active.params.asset_library_reference:
+        params = context.area.spaces.active.params if context.area.spaces.active else None
+        if params is not None and ASSET_LIB_NAME != params.asset_library_reference:
             ab = get_ab_settings(context)
             try:
                 asset = ab.selected_asset
@@ -119,7 +120,7 @@ class AB_PT_asset_info(Panel, AssetBrowserPanel):
             box.separator()
             return
 
-        if not hasattr(DIRS, "assets"):
+        if DIRS.assets is None:
             box = layout.box()
             box.alert = True
             box.label(text="Set the library folder in Asset Bridge preferences.", icon="ERROR")

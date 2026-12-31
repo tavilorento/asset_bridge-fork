@@ -1,30 +1,41 @@
 import bpy
 from bpy.types import Region, Context
 import gpu
-from gpu.types import GPUShader
 from mathutils import Vector as V
 from bpy_extras.view3d_utils import (region_2d_to_origin_3d, region_2d_to_vector_3d)
 
 
-# Unfortunately this is needed for that sweet, sweet syntax highlighting.
-# I don't like Enums since they need an extra step to get the info you want,
-# But they do give their attributes a lovely blue color.
-# class Shaders(Enum if TYPE_CHECKING else object):
-class Shaders():
-    if not bpy.app.background:
-        UNIFORM_COLOR: GPUShader = gpu.shader.from_builtin("UNIFORM_COLOR")
-        IMAGE: GPUShader = gpu.shader.from_builtin("IMAGE")
+class _ShaderDescriptor:
+    """Lazy built-in GPU shader descriptor (safe on import in headless/background mode)."""
+
+    def __init__(self, builtin_name):
+        self.builtin_name = builtin_name
+        self._shader = None
+
+    def __get__(self, instance, owner=None):
+        if bpy.app.background:
+            return None
+        if self._shader is None:
+            self._shader = gpu.shader.from_builtin(self.builtin_name)
+        return self._shader
+
+
+class Shaders:
+    UNIFORM_COLOR = _ShaderDescriptor("UNIFORM_COLOR")
+    IMAGE = _ShaderDescriptor("IMAGE")
 
 
 def get_active_area(mouse_pos):
     """Get the area the under the mouse position"""
+    screen = getattr(bpy.context, "screen", None)
+    if screen is None:
+        return None
     mouse_pos = V(mouse_pos)
 
-    for area in bpy.context.screen.areas:
+    for area in screen.areas:
         if (area.x < mouse_pos.x < area.x + area.width) and (area.y < mouse_pos.y < area.y + area.height):
             return area
-    else:
-        return None
+    return None
 
 
 def get_active_window_region(mouse_pos, fallback_area_type=""):
@@ -33,7 +44,10 @@ def get_active_window_region(mouse_pos, fallback_area_type=""):
     area = get_active_area(mouse_pos)
     if not area and fallback_area_type:
         areas = set()
-        for window in bpy.context.window_manager.windows:
+        wm = getattr(bpy.context, "window_manager", None)
+        for window in (wm.windows if wm is not None else ()):
+            if window.screen is None:
+                continue
             for area in window.screen.areas:
                 if area.type == fallback_area_type:
                     areas.add(area)
@@ -49,25 +63,21 @@ def get_active_window_region(mouse_pos, fallback_area_type=""):
 
 
 def point_under_mouse(context: Context, mouse_pos_region: V, mouse_pos_window: V = None, region: Region = None):
-    """Return the point in 3D space under the mouse position
-
-    Args:
-        region (Region): The window region of the 3D view area
-        mouse_pos_region (V): The region relative position of the mouse
-
-    Returns:
-        Vector: The location of the point under the mouse
-    """
-    if not region:
-        if context.region:
+    """Return the point in 3D space under the mouse position"""
+    if region is None:
+        if getattr(context, "region", None) is not None:
             region = context.region
         else:
-            region = get_active_window_region(mouse_pos_window, fallback_area_type="VIEW_3D")
-            mouse_pos_region = mouse_pos_window - V((region.x, region.y))
-            if not region:
+            region = get_active_window_region(mouse_pos_window or V((0, 0)), fallback_area_type="VIEW_3D")
+            if region is None:
                 raise ValueError("Cannot find the active region")
+            mouse_win = mouse_pos_window if mouse_pos_window is not None else V((region.width / 2, region.height / 2))
+            mouse_pos_region = V(mouse_win) - V((region.x, region.y))
             if any(c < 0 for c in mouse_pos_region):
                 mouse_pos_region = V((region.width / 2, region.height / 2))
+
+    if region is None or getattr(region, "data", None) is None:
+        raise ValueError("Cannot find the active region")
 
     depsgraph = context.evaluated_depsgraph_get()
     r3d = region.data
@@ -75,22 +85,17 @@ def point_under_mouse(context: Context, mouse_pos_region: V, mouse_pos_window: V
     view_vector = V(region_2d_to_vector_3d(region, r3d, mouse_pos_region))
     ray_origin = V(region_2d_to_origin_3d(region, r3d, mouse_pos_region))
 
-    location = context.scene.ray_cast(depsgraph, ray_origin, view_vector)[1]
+    hit, location, *_ = context.scene.ray_cast(depsgraph, ray_origin, view_vector)
 
-    if location == V((0., 0., 0.)):
-        # If the ray doesn't intersect with any mesh, place it on the xy plane
-        # If view vector intersects with ground behind the camera, just place it in front of the camera
-        if (view_vector.z > 0 and ray_origin.z > 0) or (view_vector.z < 0 and ray_origin.z < 0):
-            location = ray_origin + view_vector * (ray_origin.length / 2)
+    if not hit:
+        # If the ray doesn't intersect with any mesh, place on the XY ground plane.
+        # Never divide by zero for horizontal view rays (abs(view_vector.z) ~ 0).
+        if abs(view_vector.z) < 1e-6:
+            direction = view_vector.normalized() if view_vector.length > 1e-8 else V((0, -1, 0))
+            location = ray_origin + direction * max(ray_origin.length, 1.0) * 2.0
+        elif (view_vector.z > 0 and ray_origin.z > 0) or (view_vector.z < 0 and ray_origin.z < 0):
+            location = ray_origin + view_vector * (max(ray_origin.length, 1.0) / 2)
         else:
-            # find the intersection with the ground plane
-            p1 = ray_origin
-            p2 = p1 + view_vector
-
-            x_slope = (p2.x - p1.x) / (p2.z - p1.z)
-            y_slope = (p2.y - p1.y) / (p2.z - p1.z)
-            xco = p1.x - (x_slope * p1.z)
-            yco = p1.y - (y_slope * p1.z)
-
-            location = V((xco, yco, 0.))
-    return location
+            t = -ray_origin.z / view_vector.z
+            location = ray_origin + view_vector * t
+    return V(location)

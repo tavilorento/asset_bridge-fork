@@ -1,4 +1,5 @@
 import traceback
+from contextlib import nullcontext
 from uuid import uuid1
 from typing import Callable
 
@@ -97,8 +98,8 @@ def download_asset(context, asset, draw=True, location=V(), reload=None):
             task.new_progress(job.size or 1)
     except Exception as error:
         traceback.print_exc()
-        task.cancel(remove=False)
         report_message("ERROR", f"Cannot download {list_item.ab_idname}: {error}")
+        task.cancel(remove=True)
         return task_name
 
     DOWNLOADING[key] = task_name
@@ -124,9 +125,9 @@ def download_asset(context, asset, draw=True, location=V(), reload=None):
             DOWNLOADING.pop(key, None)
         if task is not None and not task.cancelled:
             if job.error is not None:
-                task.cancel(remove=False)
                 print(job.traceback)
                 report_message("ERROR", f"Error downloading {list_item.ab_idname}:\n{job.traceback}")
+                task.cancel(remove=True)
             else:
                 task.finish(remove=False)
         force_ui_update(area_types="VIEW_3D")
@@ -137,12 +138,39 @@ def download_asset(context, asset, draw=True, location=V(), reload=None):
 
 
 @bpy.app.handlers.persistent
-def clear_import_timers(_=None):
-    """Do not apply delayed imports to another .blend file or disabled add-on."""
+def clear_import_timers(_=None, *, resolve_tasks=True):
+    """Do not apply delayed imports to another .blend file or disabled add-on.
+
+    resolve_tasks must be False during module unregister() because kit auto_load
+    unregisters the AssetTask PropertyGroup classes before calling module unregister hooks.
+    """
     for callback in tuple(_import_timers):
         if bpy.app.timers.is_registered(callback):
             bpy.app.timers.unregister(callback)
     _import_timers.clear()
+
+    if resolve_tasks:
+        # Called from load_pre (classes still registered): finish/remove tracked tasks.
+        # Removing from a CollectionProperty invalidates sibling wrappers, so collect keys
+        # first and re-resolve each task freshly on every iteration.
+        for wm in list(getattr(bpy.data, "window_managers", ())):
+            try:
+                ab = wm.asset_bridge
+                keys = [t.task_key or t.name for t in list(ab.tasks)]
+            except (AttributeError, ReferenceError):
+                continue
+            for key in keys:
+                try:
+                    task = None
+                    for candidate in ab.tasks:
+                        if (candidate.task_key or candidate.name) == key:
+                            task = candidate
+                            break
+                    if task is not None:
+                        task.finish(remove=True)
+                except (ReferenceError, RuntimeError):
+                    pass
+
     DOWNLOADING.clear()
     _download_waiters.clear()
     # File workers cannot be forcibly killed. Retain them to prevent duplicate
@@ -155,20 +183,66 @@ def register():
 
 
 def unregister():
-    clear_import_timers()
+    # Classes are already unregistered by auto_load here; do not touch AssetTask RNA.
+    clear_import_timers(resolve_tasks=False)
     if clear_import_timers in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(clear_import_timers)
 
 
-def import_asset(context: Context, asset: Asset, location: V = V(), material_slot: MaterialSlot = None):
-    """Import an asset while handling errors, and properties necessary for Asset Bridge to work properly.
-    This modifies blend data, so it needs to be run in the main thread."""
+def _resolve_material_slot(target_object_name="", material_slot_index=-1):
+    """Resolve MaterialSlot by object name + index at apply time (never holds raw slot RNA)."""
+    if not target_object_name or material_slot_index is None or material_slot_index < 0:
+        return None
+    obj = bpy.data.objects.get(target_object_name)
+    if obj is None or not (0 <= material_slot_index < len(obj.material_slots)):
+        return None
+    return obj.material_slots[material_slot_index]
+
+
+def import_asset(
+    context: Context,
+    asset: Asset,
+    location: V = V(),
+    material_slot: MaterialSlot = None,
+    *,
+    target_object_name: str = "",
+    material_slot_index: int = -1,
+    scene_name: str = None,
+):
+    """Import an asset and apply settings/material on the main thread.
+
+    Material slots are re-resolved from (target_object_name, material_slot_index) so async
+    completion never uses stale MaterialSlot RNA. Pushes a single undo step on success.
+    """
     asset_list_item = asset.list_item
     imported = None
-    if asset.list_item.ab_type == HDRI:
-        from_world = context.scene.world
+    scene = (bpy.data.scenes.get(scene_name) if scene_name else None) or context.scene
+    if target_object_name:
+        slot = _resolve_material_slot(target_object_name, material_slot_index)
+    else:
+        slot = material_slot
+        if slot is not None and target_object_name == "":
+            # Convert legacy MaterialSlot argument to names/index for slot lookup too.
+            try:
+                owner_obj = slot.id_data
+                target_object_name = owner_obj.name
+                material_slot_index = list(owner_obj.material_slots).index(slot)
+                slot = _resolve_material_slot(target_object_name, material_slot_index)
+            except (ValueError, AttributeError, ReferenceError):
+                slot = None
+
+    if asset.list_item.ab_type == HDRI and scene is not None:
+        from_world = scene.world
+    else:
+        from_world = None
+
     try:
-        imported = asset.import_asset(context)
+        override_ctx = context.temp_override(scene=scene) if scene is not None else nullcontext()
+        with override_ctx:
+            imported = asset.import_asset(context)
+        if imported is None:
+            raise RuntimeError(f"Provider returned no datablock for {asset_list_item.ab_idname}")
+
         uuid = uuid1()
 
         def update_settings(data_block, index=0):
@@ -188,13 +262,13 @@ def import_asset(context: Context, asset: Asset, location: V = V(), material_slo
         update_settings(imported)
 
         if isinstance(imported, Material):
-            if material_slot:
-                material_slot.material = imported
-                obj = material_slot.id_data
-                obj.active_material_index = list(obj.material_slots).index(material_slot)
+            if slot is not None and slot in list(getattr(slot.id_data, "material_slots", [])):
+                slot.material = imported
+                obj = slot.id_data
+                obj.active_material_index = list(obj.material_slots).index(slot)
 
-                # Set real world scale
-                if get_ab_scene_settings(context).apply_real_world_scale:
+                # Set real world scale using the target scene's setting.
+                if scene is not None and scene.asset_bridge.apply_real_world_scale:
                     set_real_world_mat_scale(imported, obj)
 
         elif isinstance(imported, World):
@@ -205,13 +279,35 @@ def import_asset(context: Context, asset: Asset, location: V = V(), material_slo
             for i, obj in enumerate(imported.objects):
                 update_settings(obj, index=i)
                 obj.location += location
+        elif isinstance(imported, Object) and imported.instance_type == "COLLECTION":
+            # LINK mode model: the instance-collection Empty is the placed root object.
+            imported.location += location
     except Exception as e:
         # This is needed so that the errors are shown to the user.
         traceback.print_exc()
         report_message("ERROR", f"Error importing asset {asset_list_item.ab_idname}:\n{format_traceback(e)}")
         return None
-    bpy.ops.ed.undo_push()
+
+    # One single undo push after the entire apply succeeded (import_model no longer pushes).
+    try:
+        bpy.ops.ed.undo_push()
+    except RuntimeError:
+        pass
     return imported
+
+
+def run_on_completion(asset, imported, on_completion):
+    """Run a post-import callback, reporting any exception to the user in the UI."""
+    if on_completion is None:
+        return
+    try:
+        on_completion(imported)
+    except Exception as e:
+        traceback.print_exc()
+        report_message(
+            "ERROR",
+            f"Error finishing import of {asset.list_item.ab_idname}:\n{format_traceback(e)}",
+        )
 
 
 def download_and_import_asset(
@@ -223,6 +319,10 @@ def download_and_import_asset(
     on_completion: Callable[[ID], None] = None,
     on_cancel: Callable = None,
     reload: bool = None,
+    *,
+    target_object_name: str = "",
+    material_slot_index: int = -1,
+    scene_name: str = None,
 ):
     """Download and import an asset, taking care of errors, viewport progress etc.
 
@@ -237,6 +337,17 @@ def download_and_import_asset(
             Takes the imported asset as an argument. Defaults to None.
         on_cancel (Callable, optional): A function to call if something goes wrong during the import. Defaults to None.
     """
+
+    # Convert any legacy MaterialSlot argument into plain names/ints before timers run.
+    if material_slot is not None and not target_object_name:
+        try:
+            target_object_name = material_slot.id_data.name
+            material_slot_index = list(material_slot.id_data.material_slots).index(material_slot)
+        except (ValueError, AttributeError, ReferenceError):
+            target_object_name = ""
+            material_slot_index = -1
+    material_slot = None  # never capture raw MaterialSlot RNA in timer closures
+    location = V(location) if location is not None else V()
 
     ab = get_ab_settings(context)
     task_name = download_asset(context, asset, draw, location, reload=reload)
@@ -265,10 +376,17 @@ def download_and_import_asset(
         if not task.finished:
             return 0.1
         try:
-            imported = import_asset(context, asset, location, material_slot)
+            imported = import_asset(
+                context,
+                asset,
+                location,
+                None,
+                target_object_name=target_object_name,
+                material_slot_index=material_slot_index,
+                scene_name=scene_name,
+            )
             if imported is not None:
-                if on_completion:
-                    on_completion(imported)
+                run_on_completion(asset, imported, on_completion)
             elif on_cancel:
                 on_cancel()
         finally:

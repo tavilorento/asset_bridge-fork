@@ -4,6 +4,9 @@ import traceback
 from types import TracebackType
 import bpy
 
+# Maximum wall-clock time for model setup helper Blender subprocesses (seconds).
+MODEL_SETUP_TIMEOUT = 300
+
 
 def new_blender_process(
     script: Path,

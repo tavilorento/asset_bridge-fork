@@ -4,16 +4,45 @@ import bpy
 from bpy.props import StringProperty
 from bpy.types import Object, Material, Operator
 
+from ..api import get_asset_lists
 from ..settings import get_asset_settings
 from ..constants import NODES
 
 
 def set_real_world_mat_scale(material: Material, object: Object):
-    """Set the real world scale of an asset bridge material based on the dimensions of the provided object"""
-    size = mean(object.dimensions)
-    node = material.node_tree.nodes[NODES.scale]
-    asset_list_item = get_asset_settings(material).asset_list_item
-    node.outputs[0].default_value = size / asset_list_item.ab_material_size
+    """Set real-world texture scale on the mapping scale node (works with or without displacement)."""
+    if material is None or material.node_tree is None:
+        raise ValueError("Material has no node tree")
+    if object is None:
+        raise ValueError("No target object provided")
+
+    settings = get_asset_settings(material)
+    asset_list_item = get_asset_lists().all_assets.get(settings.idname)
+    if asset_list_item is None:
+        raise ValueError(f"Asset '{settings.idname}' is not available in the catalog")
+
+    mat_size = getattr(asset_list_item, "ab_material_size", 1.0)
+    if not mat_size or mat_size <= 0:
+        mat_size = 1.0  # guard zero/negative real-world material size
+
+    size = mean(abs(d) for d in object.dimensions)
+    scale_factor = size / mat_size
+
+    nodes = material.node_tree.nodes
+    scale_node = nodes.get(NODES.mapping_scale)
+    if scale_node is not None:
+        sock = next((s for s in scale_node.inputs if s.name == "Scale" and s.type == "VALUE"), None)
+        if sock is None:
+            raise ValueError(f"Mapping scale node '{NODES.mapping_scale}' has no Scale input")
+        sock.default_value = scale_factor
+        return
+
+    # Fallback for legacy materials built before NODES.mapping_scale.
+    legacy_value = nodes.get(NODES.scale)
+    if legacy_value is not None:
+        legacy_value.outputs[0].default_value = scale_factor
+        return
+    raise ValueError(f"Material is missing scale node '{NODES.mapping_scale}'")
 
 
 class AB_OT_set_real_world_mat_scale(Operator):
@@ -31,5 +60,9 @@ class AB_OT_set_real_world_mat_scale(Operator):
         if material is None or obj is None:
             self.report({"ERROR"}, "The material or the object no longer exists")
             return {"CANCELLED"}
-        set_real_world_mat_scale(material, obj)
+        try:
+            set_real_world_mat_scale(material, obj)
+        except ValueError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
         return {"FINISHED"}

@@ -72,7 +72,7 @@ def update_prop(data, name, value):
 
 
 def ui_update_timer(area, area_types, region_types):
-    """Update all given areas, in the main thread"""
+    """Update all given areas, in the main thread (never touches workspace status text)."""
     if not isinstance(area_types, set):
         area_types = {area_types}
     if not isinstance(region_types, set):
@@ -81,7 +81,10 @@ def ui_update_timer(area, area_types, region_types):
     if area:
         areas = [area]
     else:
-        for window in bpy.context.window_manager.windows:
+        wm = getattr(bpy.context, "window_manager", None)
+        for window in (wm.windows if wm is not None else ()):
+            if not window.screen:
+                continue
             for area in window.screen.areas:
                 if area.type not in area_types:
                     continue
@@ -91,9 +94,8 @@ def ui_update_timer(area, area_types, region_types):
             if region.type not in region_types:
                 continue
             region.tag_redraw()
-    bpy.context.workspace.status_text_set_internal(None)
 
 
-def force_ui_update(area=None, area_types={"VIEW_3D", "PREFERENCES"}, region_types={"WINDOW", "UI"}):
+def force_ui_update(area=None, area_types=("VIEW_3D", "PREFERENCES"), region_types=("WINDOW", "UI")):
     """Sometimes calling tag_redraw doesn't work, but doing it in a timer does"""
     run_in_main_thread(ui_update_timer, args=(area, area_types, region_types))

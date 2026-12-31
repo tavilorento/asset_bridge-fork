@@ -1,14 +1,15 @@
+import subprocess
 from typing import TYPE_CHECKING
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 from bpy.types import Context
 
-from ..asset_types import Asset
+from ..asset_types import Asset, validate_quality_level, validate_path_segment
 from ..asset_types import AssetListItem as PH_AssetListItem
 from ..asset_utils import (HDRI, MODEL, MATERIAL, import_hdri, import_model, download_file, import_material,
-                           file_name_from_url)
-from ...helpers.process import new_blender_process
+                           file_name_from_url, validate_file_name)
+from ...helpers.process import MODEL_SETUP_TIMEOUT, new_blender_process
 
 if TYPE_CHECKING:
     from .ph_asset_list_item import PH_AssetListItem  # noqa F811
@@ -21,11 +22,12 @@ class PH_Asset(Asset):
 
     def __init__(self, asset_list_item: PH_AssetListItem, quality_level: str = "", link_method: str = ""):
         self.list_item = asset_list_item
-        self.name = asset_list_item.ab_name
+        self.name = validate_path_segment(asset_list_item.ab_name)
         self.idname = asset_list_item.ab_idname
         self.type = asset_list_item.ab_type
 
-        self.quality_level = quality_level
+        # Default "" is allowed only for internal prefetch of files metadata, never download.
+        self.quality_level = validate_quality_level(quality_level) if quality_level else ""
         # if quality_level:
         if link_method:
             self.link_method = link_method
@@ -45,7 +47,7 @@ class PH_Asset(Asset):
 
     @property
     def downloads_path(self):
-        return self.list_item.downloads_dir / self.quality_level
+        return self.download_dir
 
     def get_quality_data(self) -> dict[str, dict]:
         data = self.raw_data
@@ -74,19 +76,30 @@ class PH_Asset(Asset):
 
         urls = self.get_files_to_download(self.quality_level)
         urls = [f["url"] for f in urls]
-        paths: list[Path] = []
+
+        # Plan unique destination filenames up front so parallel downloads never overwrite
+        # each other, and validate every name before starting any download.
+        plan = []
+        used_names = set()
         for url in urls:
-            if self.type == MODEL and not url.endswith(".blend"):
-                paths.append(self.download_dir / "textures")
-            else:
-                paths.append(self.download_dir)
+            is_blend = file_name_from_url(url).lower().endswith(".blend")
+            folder = self.download_dir if (self.type != MODEL or is_blend) else self.download_dir / "textures"
+            base_name = f"{self.name}.blend" if is_blend else file_name_from_url(url)
+            name = validate_file_name(base_name)
+            counter = 1
+            while name.lower() in used_names:
+                stem = Path(base_name).stem
+                suffix = Path(base_name).suffix
+                name = validate_file_name(f"{stem}_{counter}{suffix}")
+                counter += 1
+            used_names.add(name.lower())
+            plan.append((folder, url, name))
 
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="AssetBridgeFile") as pool:
             futures = []
-            for path, url in zip(paths, urls):
-                path.mkdir(parents=True, exist_ok=True)
-                name = file_name_from_url(url) if not url.endswith(".blend") else self.name + ".blend"
-                futures.append(pool.submit(download_file, url, path, name))
+            for folder, url, name in plan:
+                folder.mkdir(parents=True, exist_ok=True)
+                futures.append(pool.submit(download_file, url, folder, name))
             for future in futures:
                 future.result()
 
@@ -102,10 +115,21 @@ class PH_Asset(Asset):
                 use_stdout=True,
             )
 
-            stdout, _ = process.communicate()
-            out = stdout.decode(errors="replace")
+            try:
+                stdout, _ = process.communicate(timeout=MODEL_SETUP_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                stdout, _ = process.communicate()
+                out = stdout.decode(errors="replace") if isinstance(stdout, (bytes, bytearray)) else ""
+                raise TimeoutError(
+                    f"Timed out preparing Poly Haven model {self.idname}:\n{out}"
+                ) from None
+            out = stdout.decode(errors="replace") if isinstance(stdout, (bytes, bytearray)) else str(stdout or "")
             if process.returncode:
                 raise RuntimeError(f"Error setting up Poly Haven asset blend file:\n{out}")
+
+        if hasattr(self.list_item, "invalidate_downloaded_cache"):
+            self.list_item.invalidate_downloaded_cache(self.quality_level)
 
     def import_asset(self, context: Context):
         files = self.get_files()

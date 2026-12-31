@@ -11,6 +11,18 @@ parser.add_argument("--import_name")
 args = sys.argv[sys.argv.index("--") + 1:]
 args = parser.parse_args(args)
 
+if (
+    not args.name
+    or args.name != Path(args.name).name
+    or "/" in args.name
+    or "\\" in args.name
+    or ".." in args.name
+    or "\x00" in args.name
+):
+    raise ValueError(f"Unsafe model output name: {args.name!r}")
+if not args.import_name:
+    raise ValueError("--import_name is required")
+
 import_name = args.import_name
 collection = bpy.data.collections.new(import_name)
 

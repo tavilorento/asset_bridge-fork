@@ -1,167 +1,194 @@
+"""Standalone child-process script that builds dummy assets for the Blender asset browser.
+
+Marked non-registerable via scripts/__no_reg__ and guarded by `if __name__ == "__main__"`
+so importing this module never executes argparse, enables add-ons or creates data.
+"""
 import argparse
+import importlib
 import json
-import os
 import sys
 from pathlib import Path
 from time import perf_counter
-from typing import TYPE_CHECKING, Dict
+from typing import Dict
 
-import addon_utils
 import bpy
-from bpy.types import Material, Object, World
 
-addon_utils.enable(Path(__file__).parents[1].name)
-
-if TYPE_CHECKING:
-    from ..api import get_asset_lists
-    from ..apis.asset_utils import HDRI, MATERIAL, MODEL
-    from ..constants import DIRS, FILES
-    from ..helpers.catalog import AssetCatalogFile
-    from ..settings import get_asset_settings
-else:
-    from asset_bridge_fork.api import get_asset_lists
-    from asset_bridge_fork.apis.asset_utils import HDRI, MATERIAL, MODEL
-    from asset_bridge_fork.constants import DIRS, FILES
-    from asset_bridge_fork.helpers.catalog import AssetCatalogFile
-    from asset_bridge_fork.settings import get_asset_settings
-"""Creates all of the dummy assets for the given asset list that will be shown in the asset browser.
-These are empty materials, objects etc. which are swapped out automatically when they are dragged into the scene"""
-
-parser = argparse.ArgumentParser()
-parser.add_argument("--asset_list_name")
-args = sys.argv[sys.argv.index("--") + 1 :]
-args = parser.parse_args(args)
-
-asset_list = get_asset_lists()[args.asset_list_name]
-with open(FILES.prefs, "r") as f:
-    lib_path = json.load(f)["lib_path"]
-DIRS.update(lib_path)
-progress_file = DIRS.dummy_assets / f"{asset_list.name}_progress.txt"
+MAX_CATALOG_DEPTH = 3  # Maximum number of child catalogs under the main type catalogs
 
 
-def update_progress_file(value):
-    # Write the new progress value
-    with open(progress_file, "w") as f:
-        f.write(str(value))
+def parse_args(argv=None):
+    if argv is None:
+        argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--asset_list_name")
+    return parser.parse_args(argv)
 
 
-update_progress_file(0)
+def _resolve_lib_path(constants_mod) -> str:
+    FILES, DIRS = constants_mod.FILES, constants_mod.DIRS
+    lib_path = ""
+    if FILES.prefs.is_file():
+        try:
+            with open(FILES.prefs, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            raise SystemExit(f"Cannot read Asset Bridge prefs.json cleanly: {e}")
+        if isinstance(data, dict) and isinstance(data.get("lib_path"), str):
+            lib_path = data["lib_path"]
+    if not lib_path and getattr(DIRS, "library", None) is not None:
+        lib_path = str(DIRS.library)
+    if not lib_path or not Path(lib_path).is_dir():
+        raise SystemExit(f"Asset Bridge library folder is missing or not configured: {lib_path!r}")
+    return lib_path
 
-# setup catalog file
-catalog = AssetCatalogFile(DIRS.dummy_assets, f"{asset_list.name}.cats.txt", load_from_file=False)
 
-paths: set[str] = set()
+def main(argv=None):
+    args = parse_args(argv)
 
-# A dict the popularities of each asset category, separated by type
-all_categories: Dict[str, Dict[str, int]] = {}
+    # Package-relative bootstrapping using the containing package folder's name.
+    package_dir = Path(__file__).resolve().parents[1]
+    pkg_name = package_dir.name
+    parent_dir = str(package_dir.parent)
+    if parent_dir not in sys.path:
+        sys.path.insert(0, parent_dir)
 
-# Find the popularity of each asset category, separated by type
-for asset_item in asset_list.values():
-    for category in asset_item.ab_categories:
-        # Increment category popularity by 1
-        categories = all_categories.get(asset_item.ab_type, {})
-        count = categories.get(category, 0)
-        categories[category] = count + 1
-        all_categories[asset_item.ab_type] = categories
+    # Import constants and validate library prefs BEFORE enabling the add-on so a missing
+    # library path exits cleanly without enabling the add-on or creating updater state.
+    constants_mod = importlib.import_module(f"{pkg_name}.constants")
+    lib_path = _resolve_lib_path(constants_mod)
 
-MAX_CATALOG_DEPTH = 3  # The maximum number of child catalogs that can occur under the main type catalogs
-ui_names = {HDRI: "HDRIs", MATERIAL: "Materials", MODEL: "Models"}
+    import addon_utils
+    if not addon_utils.check(pkg_name)[1]:
+        addon_utils.enable(pkg_name, default_set=False)
 
-# Find the catalog path for each asset.
-# This works by ordering the assets' categories by popularity, and using that to construct the path.
-# That way, general categories appear at the top of the tree, with many assets in them, and below that
-# You can narrow your search by selecting more catalogs.
-for asset_item in asset_list.values():
-    # Sort the categories by popularity
-    categories = all_categories[asset_item.ab_type]
-    cats = sorted(asset_item.ab_categories, key=lambda k: categories[k], reverse=True)[:MAX_CATALOG_DEPTH]
+    api_mod = importlib.import_module(f"{pkg_name}.api")
+    asset_utils = importlib.import_module(f"{pkg_name}.apis.asset_utils")
+    catalog_mod = importlib.import_module(f"{pkg_name}.helpers.catalog")
+    settings_mod = importlib.import_module(f"{pkg_name}.settings")
 
-    # Remove chains of catalogs that only have one asset in them
-    for i in range(len(cats) - 1):
-        if categories[cats[i]] <= 1:
-            cats = cats[: i + 1]
-            break
+    get_asset_lists = api_mod.get_asset_lists
+    HDRI, MATERIAL, MODEL = asset_utils.HDRI, asset_utils.MATERIAL, asset_utils.MODEL
+    DIRS = constants_mod.DIRS
+    AssetCatalogFile = catalog_mod.AssetCatalogFile
+    sanitize_segment = catalog_mod.sanitize_segment
+    write_text_atomic = catalog_mod.write_text_atomic
+    get_asset_settings = settings_mod.get_asset_settings
 
-    # Set the catlog path path
-    # path = f"{asset_list.label}/{ui_names[asset_item.ab_type]}/{'/'.join(cats)}"
-    path = f"{ui_names[asset_item.ab_type]}/{'/'.join(cats)}"
-    # path = path.replace(":", ";")
-    asset_item._catalog_path = path
-    paths.add(path)
+    DIRS.update(lib_path)
 
-# Add the intermediate paths (so that the names don't have the asterisk next to them in the asset browser)
-intermediate_paths = set()
+    lists_obj = get_asset_lists()
+    if not args.asset_list_name or not lists_obj.is_initialized(args.asset_list_name):
+        raise SystemExit(f"Asset list {args.asset_list_name!r} is not initialized (no cached catalog data).")
+    asset_list = lists_obj[args.asset_list_name]
+    if not hasattr(asset_list, "values"):
+        raise SystemExit(f"Asset list {args.asset_list_name!r} has invalid data.")
 
-for path in paths:
-    parts = path.split("/")
-    catalog.ensure_catalog_exists(parts[-1], path)
-    for i, part in enumerate(parts[:-1]):
-        intermediate_paths.add("/".join(parts[: i + 1]))
+    progress_file = DIRS.dummy_assets / f"{asset_list.name}_progress.txt"
 
-for path in intermediate_paths:
-    catalog.ensure_catalog_exists(path.split("/")[-1], path)
+    def update_progress_file(value):
+        write_text_atomic(progress_file, str(value))
 
-catalog.write()
+    update_progress_file(0)
 
-# Convert between bpy.types and bpy.data
-types_to_data: dict = {World: bpy.data.worlds, Object: bpy.data.objects, Material: bpy.data.materials}
+    # Setup catalog file
+    catalog = AssetCatalogFile(DIRS.dummy_assets, f"{asset_list.name}.cats.txt", load_from_file=False)
 
-progress = 0
-progress_update_interval = 0.01
-last_update = 0
+    paths: set[str] = set()
 
-# Initial: 1.4s, 2.39s
+    # Popularity of each asset category per type
+    all_categories: Dict[str, Dict[str, int]] = {}
+    for asset_item in asset_list.values():
+        for category in asset_item.ab_categories:
+            categories = all_categories.get(asset_item.ab_type, {})
+            categories[category] = categories.get(category, 0) + 1
+            all_categories[asset_item.ab_type] = categories
 
-start = perf_counter()
+    ui_names = {HDRI: "HDRIs", MATERIAL: "Materials", MODEL: "Models"}
 
-# Create a data block for each asset, and set it's properties
-for i, asset_item in enumerate(asset_list.values()):
-    params = {}
-    if asset_item.ab_bl_type == Object:
-        params["object_data"] = None
-    asset = types_to_data[asset_item.ab_bl_type].new(asset_item.ab_label, **params)
+    # Choose up to MAX_CATALOG_DEPTH popular categories per asset.
+    for asset_item in asset_list.values():
+        categories = all_categories[asset_item.ab_type]
+        cats = sorted(asset_item.ab_categories, key=lambda k: categories[k], reverse=True)[:MAX_CATALOG_DEPTH]
 
-    # Set asset bridge attributes
-    data = get_asset_settings(asset)
-    data.is_dummy = True
-    data.idname = asset_item.ab_idname
+        for i in range(len(cats) - 1):
+            if categories[cats[i]] <= 1:
+                cats = cats[: i + 1]
+                break
 
-    # Set blender asset attributes
-    asset.asset_mark()
-    asset.asset_data.author = asset_item.ab_authors[0]
-    asset.asset_data.description = asset_item.ab_idname
-    for tag in asset_item.ab_tags:
-        asset.asset_data.tags.new(tag)
+        safe_cats = [sanitize_segment(c) for c in cats]
+        path = f"{ui_names[asset_item.ab_type]}/{'/'.join(safe_cats)}" if safe_cats else ui_names[asset_item.ab_type]
+        asset_item._catalog_path = path
+        paths.add(path)
 
-    tags = set(asset_item.ab_tags)
-    if asset_item.ab_type not in tags:
-        asset.asset_data.tags.new(asset_item.ab_type)
-    asset.asset_data.tags.new(data.idname)
-    asset.asset_data.tags.new(asset_list.label)
+    # Intermediate catalog paths
+    intermediate_paths = set()
+    for path in paths:
+        parts = path.split("/")
+        catalog.ensure_catalog_exists(parts[-1], path)
+        for i in range(len(parts) - 1):
+            intermediate_paths.add("/".join(parts[: i + 1]))
 
-    # Load previews (This is the slowest part, not sure how to speed it up)
-    with bpy.context.temp_override(id=asset):
-        bpy.ops.ed.lib_id_load_custom_preview(filepath=str(DIRS.previews / f"{asset_item.ab_idname}.png"))
+    for path in intermediate_paths:
+        catalog.ensure_catalog_exists(path.split("/")[-1], path)
 
-    # Set the catalog
-    # asset.asset_data.catalog_id = catalog[asset_list.label + "/" + asset_item.catalog_path].uuid
-    asset.asset_data.catalog_id = catalog[asset_item._catalog_path].uuid
+    catalog.write()
 
-    # Update the progress
-    progress += 1
-    if perf_counter() - last_update > progress_update_interval:
-        update_progress_file(progress)
-        last_update = perf_counter()
+    Material, Object, World = bpy.types.Material, bpy.types.Object, bpy.types.World
+    types_to_data = {World: bpy.data.worlds, Object: bpy.data.objects, Material: bpy.data.materials}
 
-print(f"created assets in {perf_counter() - start:.3f}s")
+    progress = 0
+    progress_update_interval = 0.01
+    last_update = perf_counter()
+    start = last_update
 
-# Save
-blend_file = DIRS.dummy_assets / (asset_list.name + ".blend")
-bpy.ops.wm.save_mainfile(filepath=str(blend_file), check_existing=False)
+    for asset_item in asset_list.values():
+        params = {}
+        if asset_item.ab_bl_type == Object:
+            params["object_data"] = None
+        asset = types_to_data[asset_item.ab_bl_type].new(asset_item.ab_label, **params)
 
-# Remove blend1 file
-blend1_file = DIRS.dummy_assets / (asset_list.name + ".blend1")
-if blend1_file.exists():
-    os.remove(blend1_file)
+        data = get_asset_settings(asset)
+        data.is_dummy = True
+        data.idname = asset_item.ab_idname
 
-bpy.ops.wm.quit_blender()
+        asset.asset_mark()
+        asset.asset_data.author = asset_item.ab_authors[0]
+        asset.asset_data.description = asset_item.ab_idname
+        for tag in asset_item.ab_tags:
+            asset.asset_data.tags.new(sanitize_segment(tag, default="tag")[:63])
+
+        tags = set(asset_item.ab_tags)
+        if asset_item.ab_type not in tags:
+            asset.asset_data.tags.new(asset_item.ab_type)
+        asset.asset_data.tags.new(data.idname)
+        asset.asset_data.tags.new(asset_list.label)
+
+        # Load previews only when the PNG exists.
+        preview_file = DIRS.previews / f"{asset_item.ab_idname}.png"
+        if preview_file.is_file():
+            with bpy.context.temp_override(id=asset):
+                bpy.ops.ed.lib_id_load_custom_preview(filepath=str(preview_file))
+
+        asset.asset_data.catalog_id = catalog[asset_item._catalog_path].uuid
+
+        progress += 1
+        if perf_counter() - last_update > progress_update_interval:
+            update_progress_file(progress)
+            last_update = perf_counter()
+
+    print(f"created assets in {perf_counter() - start:.3f}s")
+    update_progress_file(progress)
+
+    blend_file = DIRS.dummy_assets / (asset_list.name + ".blend")
+    bpy.ops.wm.save_mainfile(filepath=str(blend_file), check_existing=False)
+
+    # Remove blend1 backup file
+    blend1_file = DIRS.dummy_assets / (asset_list.name + ".blend1")
+    if blend1_file.exists():
+        blend1_file.unlink()
+
+    return 0
+
+
+if __name__ == "__main__":
+    main()

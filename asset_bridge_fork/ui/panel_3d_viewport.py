@@ -4,8 +4,6 @@ from bpy.types import Node, Panel, Object, Material
 from ..settings import get_ab_settings, get_asset_settings, supports_material_displacement
 from ..constants import NODES, NODE_GROUPS
 from .ui_helpers import (
-    DummyLayout,
-    wrap_text,
     draw_inline_prop,
     draw_inline_column,
     draw_section_header,
@@ -35,6 +33,22 @@ class Nodes:
         return False
 
 
+class MatNodes(Nodes):
+    """A helper for storing important nodes in a material"""
+
+    def __init__(self, all_nodes):
+        self.tiling = all_nodes.get(NODES.anti_tiling)
+        self.mapping = all_nodes.get(NODES.mapping)
+        self.normal = all_nodes.get(NODES.normal_map)
+        self.scale = all_nodes.get(NODES.scale)
+        self.displacement = all_nodes.get(NODES.displacement)
+        self.displacement_scale = all_nodes.get(NODES.displacement_strength)
+        self.hsv = all_nodes.get(NODES.hsv)
+        self.roughness = all_nodes.get(NODES.roughness)
+        self.opacity = all_nodes.get(NODES.opacity)
+        self.principled = all_nodes.get(NODES.principled_bsdf)
+
+
 class AB_PT_asset_props_viewport(Panel):
     bl_idname = "AB_PT_asset_props_viewport"
     bl_label = "Asset settings"
@@ -42,20 +56,29 @@ class AB_PT_asset_props_viewport(Panel):
     bl_region_type = "UI"
     bl_category = "Asset Bridge Fork"
 
-    can_draw = False
-
     @classmethod
     def poll(cls, context):
-        cls.draw(cls, context)
-        return cls.can_draw
+        """Pure predicate over current context data — never calls draw() or mutates state."""
+        scene = getattr(context, "scene", None)
+        if scene is not None:
+            world = scene.world
+            if world is not None and world.node_tree is not None:
+                wnodes = world.node_tree.nodes
+                if wnodes.get(NODE_GROUPS.hdri_coords) or wnodes.get(NODE_GROUPS.hdri_color):
+                    return True
+
+        obj = getattr(context, "object", None)
+        if obj is None or len(obj.material_slots) == 0:
+            return False
+        for slot in obj.material_slots:
+            if slot.material is not None and slot.material.node_tree is not None:
+                if MatNodes(slot.material.node_tree.nodes).any():
+                    return True
+        return False
 
     def draw(self, context):
-        if hasattr(self, "layout"):
-            layout = self.layout
-            is_dummy = False
-        else:
-            layout = DummyLayout()
-            is_dummy = True
+        layout = self.layout
+        is_dummy = False
         obj: Object = context.object
         show_props = get_ab_settings(context).ui_show
         FACTOR = 0.35
@@ -65,8 +88,8 @@ class AB_PT_asset_props_viewport(Panel):
             """
             DRAW HDRI SETTINGS
             """
-            world = context.scene.world
-            if not world:
+            world = context.scene.world if context.scene is not None else None
+            if not world or world.node_tree is None:
                 return False
 
             class HdriNodes(Nodes):
@@ -121,29 +144,16 @@ class AB_PT_asset_props_viewport(Panel):
             if not obj or len(obj.material_slots) == 0:
                 return False
 
-            class MatNodes(Nodes):
-                """A helper for storing important nodes in a material"""
-
-                def __init__(self, all_nodes):
-                    self.tiling = all_nodes.get(NODES.anti_tiling)
-                    self.mapping = all_nodes.get(NODES.mapping)
-                    self.normal = all_nodes.get(NODES.normal_map)
-                    self.scale = all_nodes.get(NODES.scale)
-                    self.displacement = all_nodes.get(NODES.displacement)
-                    self.displacement_scale = all_nodes.get(NODES.displacement_strength)
-                    self.hsv = all_nodes.get(NODES.hsv)
-                    self.roughness = all_nodes.get(NODES.roughness)
-                    self.opacity = all_nodes.get(NODES.opacity)
-                    self.principled = all_nodes.get(NODES.principled_bsdf)
-
-            slot = obj.material_slots[obj.active_material_index]
-            slots = [slot for slot in obj.material_slots if slot.material]
-            mat: Material = slot.material
-            if mat and mat.node_tree:
-                nodes = MatNodes(mat.node_tree.nodes)
+            active_idx = obj.active_material_index
+            slot = obj.material_slots[active_idx] if 0 <= active_idx < len(obj.material_slots) else None
+            slots = [s for s in obj.material_slots if s.material is not None]
+            if slot is None:
+                slot = slots[0] if slots else None
+            mat: Material = slot.material if slot is not None else None
+            nodes = MatNodes(mat.node_tree.nodes) if (mat and mat.node_tree) else None
 
             for s in slots:
-                if MatNodes(s.material.node_tree.nodes).any():
+                if s.material.node_tree is not None and MatNodes(s.material.node_tree.nodes).any():
                     column = layout.column(align=True)
                     row = draw_section_header(
                         column,
@@ -186,7 +196,7 @@ class AB_PT_asset_props_viewport(Panel):
             column.template_ID(slot, "material")
             column.separator(factor=0.1)
 
-            if not mat or not nodes.any():
+            if not mat or nodes is None or not nodes.any():
                 return True
 
             # principled_nodes = [n for n in mat.node_tree.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled"]
@@ -199,7 +209,8 @@ class AB_PT_asset_props_viewport(Panel):
                 if show_props.mat_general:
                     box = col.box().column(align=True)
                     render_engine = context.scene.render.engine
-                    shading_type = context.space_data.shading.type
+                    space = getattr(context, "space_data", None)
+                    shading_type = space.shading.type if space is not None and hasattr(space, "shading") else "SOLID"
                     if nodes.opacity and (render_engine == "BLENDER_EEVEE" or shading_type == "MATERIAL"):
                         method = "surface_render_method" if hasattr(mat, "surface_render_method") else "blend_method"
                         draw_inline_prop(box, mat, method, "Blend:", "", factor=FACTOR)
@@ -222,9 +233,10 @@ class AB_PT_asset_props_viewport(Panel):
                         box.separator(factor=PROP_SPACING)
 
                     if rough_math_node := nodes.roughness:
-                        socket = rough_math_node.inputs[1]
-                        draw_inline_prop(box, socket, "default_value", "Roughness:", "Amount", factor=FACTOR)
-                        box.separator(factor=PROP_SPACING)
+                        socket = rough_math_node.inputs.get("Amount")
+                        if socket is not None:
+                            draw_inline_prop(box, socket, "default_value", "Roughness:", "Amount", factor=FACTOR)
+                            box.separator(factor=PROP_SPACING)
                     elif principled_node:
                         socket = principled_node.inputs["Roughness"]
                         if not socket.links:
@@ -350,13 +362,4 @@ class AB_PT_asset_props_viewport(Panel):
 
             return nodes.any()
 
-        drawn = any((draw_hdri_props(), draw_material_props()))
-
-        self.can_draw = drawn
-        return
-        # return drawn
-
-        if not drawn:
-            box = layout.box().column(align=True)
-            box.scale_y = 0.9
-            wrap_text(context, "Select an imported Asset Bridge asset to see its settings here", box, centered=True)
+        any((draw_hdri_props(), draw_material_props()))
