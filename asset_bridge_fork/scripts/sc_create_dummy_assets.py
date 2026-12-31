@@ -16,13 +16,13 @@ if TYPE_CHECKING:
     from ..api import get_asset_lists
     from ..apis.asset_utils import HDRI, MATERIAL, MODEL
     from ..constants import DIRS, FILES
-    from ..helpers.catalog import AssetCatalogFile
+    from ..helpers.catalog import AssetCatalogFile, sanitize_segment, write_text_atomic
     from ..settings import get_asset_settings
 else:
     from asset_bridge_fork.api import get_asset_lists
     from asset_bridge_fork.apis.asset_utils import HDRI, MATERIAL, MODEL
     from asset_bridge_fork.constants import DIRS, FILES
-    from asset_bridge_fork.helpers.catalog import AssetCatalogFile
+    from asset_bridge_fork.helpers.catalog import AssetCatalogFile, sanitize_segment, write_text_atomic
     from asset_bridge_fork.settings import get_asset_settings
 """Creates all of the dummy assets for the given asset list that will be shown in the asset browser.
 These are empty materials, objects etc. which are swapped out automatically when they are dragged into the scene"""
@@ -40,9 +40,8 @@ progress_file = DIRS.dummy_assets / f"{asset_list.name}_progress.txt"
 
 
 def update_progress_file(value):
-    # Write the new progress value
-    with open(progress_file, "w") as f:
-        f.write(str(value))
+    # Atomic UTF-8 progress writes prevent partial integer reads by the parent process.
+    write_text_atomic(progress_file, str(value))
 
 
 update_progress_file(0)
@@ -82,10 +81,9 @@ for asset_item in asset_list.values():
             cats = cats[: i + 1]
             break
 
-    # Set the catlog path path
-    # path = f"{asset_list.label}/{ui_names[asset_item.ab_type]}/{'/'.join(cats)}"
-    path = f"{ui_names[asset_item.ab_type]}/{'/'.join(cats)}"
-    # path = path.replace(":", ";")
+    # Build catalog hierarchy from sanitized category segments (no embedded / or :).
+    safe_cats = [sanitize_segment(c) for c in cats]
+    path = f"{ui_names[asset_item.ab_type]}/{'/'.join(safe_cats)}" if safe_cats else ui_names[asset_item.ab_type]
     asset_item._catalog_path = path
     paths.add(path)
 
@@ -131,7 +129,8 @@ for i, asset_item in enumerate(asset_list.values()):
     asset.asset_data.author = asset_item.ab_authors[0]
     asset.asset_data.description = asset_item.ab_idname
     for tag in asset_item.ab_tags:
-        asset.asset_data.tags.new(tag)
+        clean_tag = sanitize_segment(tag, default="tag")[:63]
+        asset.asset_data.tags.new(clean_tag)
 
     tags = set(asset_item.ab_tags)
     if asset_item.ab_type not in tags:
@@ -139,9 +138,11 @@ for i, asset_item in enumerate(asset_list.values()):
     asset.asset_data.tags.new(data.idname)
     asset.asset_data.tags.new(asset_list.label)
 
-    # Load previews (This is the slowest part, not sure how to speed it up)
-    with bpy.context.temp_override(id=asset):
-        bpy.ops.ed.lib_id_load_custom_preview(filepath=str(DIRS.previews / f"{asset_item.ab_idname}.png"))
+    # Load previews only when the PNG exists (dummy creation never fails on missing previews).
+    preview_file = DIRS.previews / f"{asset_item.ab_idname}.png"
+    if preview_file.is_file():
+        with bpy.context.temp_override(id=asset):
+            bpy.ops.ed.lib_id_load_custom_preview(filepath=str(preview_file))
 
     # Set the catalog
     # asset.asset_data.catalog_id = catalog[asset_list.label + "/" + asset_item.catalog_path].uuid

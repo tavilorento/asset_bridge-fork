@@ -14,7 +14,7 @@ class AB_OT_initialize_asset_lists(Operator):
     """Re initialize all asset lists with data from the internet rather than from the cache"""
     bl_idname = "asset_bridge.initialize_asset_lists"
     bl_label = "Get asset lists."
-    bl_options = {"REGISTER", "UNDO"}
+    bl_options = {"REGISTER"}
 
     initialize_all: BoolProperty(default=False)
 

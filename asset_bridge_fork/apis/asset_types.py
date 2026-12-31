@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from abc import ABC, abstractmethod
 import sys
 from typing import Type, Literal, Callable, OrderedDict
@@ -13,6 +14,31 @@ from ..previews import get_icon, load_icon, preview_collections
 
 from ..constants import DIRS
 from ..helpers.downloads import INCOMPLETE_MARKER
+
+QUALITY_LEVEL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def validate_quality_level(quality_level) -> str:
+    """Quality levels must match ^[A-Za-z0-9_-]+$ (no dots, separators or traversal)."""
+    if not isinstance(quality_level, str) or not QUALITY_LEVEL_RE.match(quality_level):
+        raise ValueError(f"Invalid quality_level (expected ^[A-Za-z0-9_-]+$): {quality_level!r}")
+    return quality_level
+
+
+def validate_path_segment(name) -> str:
+    """Validate that name is a single safe path segment (asset ab_name)."""
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+        or ".." in name
+        or any(ord(c) < 32 for c in name)
+    ):
+        raise ValueError(f"Unsafe asset name path segment: {name!r}")
+    return name
 
 
 @dataclass
@@ -63,6 +89,7 @@ class AssetMetadataItem():
             which pushes the operator up to be directly over the text.
             If you want to see what it's doing, set emboss to True and change the sub.scale_y parameter.
             It is also entirely overkill"""
+            kwargs = kwargs or {}
             if operator:
                 subcol = right.column(align=True)
                 sub = subcol.column(align=True)
@@ -73,7 +100,7 @@ class AssetMetadataItem():
                 for name, value in kwargs.items():
                     setattr(op, name, value)
 
-            if val != list(values)[0]:
+            if values and val != list(values)[0]:
                 left.label(text="")
 
 
@@ -88,8 +115,15 @@ class AssetListItem(ABC):
     ab_is_valid: bool = True  # Don't include this asset
     ab_prefix: str  # Used as a prefix for the assets idname, to ensure that all asset names are unique
     ab_idname: str  # The unique Asset Bridge identifier of this asset
-    ab_name: str  # The api name of the asset
     ab_label: str  # The name visible in the UI
+
+    @property
+    def ab_name(self) -> str:
+        return self._ab_name
+
+    @ab_name.setter
+    def ab_name(self, value):
+        self._ab_name = validate_path_segment(value)
     ab_type: str  # HDRI/Texture/Model etc.
     ab_bl_type: ID  # The type of asset to import (World, Object, Material etc.)
     ab_categories: list[str]  # The categories that this asset is in
@@ -131,7 +165,7 @@ class AssetListItem(ABC):
         return DIRS.dummy_assets / f"{self.ab_name}"
 
     def get_quality_dir(self, quality_level: str):
-        return self.downloads_dir / quality_level
+        return self.downloads_dir / validate_quality_level(quality_level)
 
     def poll(self):
         """Whether this asset can be imported currently.
@@ -145,6 +179,7 @@ class AssetListItem(ABC):
 
     def get_high_res_urls(self) -> list[str]:
         """return a list of high resolution preview image urls for this asset"""
+        return []
 
     def to_asset(
         self,
@@ -161,10 +196,14 @@ class AssetListItem(ABC):
         """Return whether this asset has been downloaded at a certain quality level"""
         if DIRS.assets is None or not quality_level or quality_level == "NONE":
             return False
+        try:
+            validate_quality_level(quality_level)
+        except ValueError:
+            return False
         quality_dir = self.downloads_dir / quality_level
         if (quality_dir / INCOMPLETE_MARKER).exists():
             return False
-        if not quality_dir.exists():
+        if not quality_dir.is_dir():
             return False
         if not os.listdir(quality_dir):
             return False
@@ -259,8 +298,17 @@ class Asset(ABC):
 
     @property
     def download_dir(self) -> Path:
-        """The directory that the asset files will be downloaded to"""
-        return self.list_item.downloads_dir / self.quality_level
+        """Validated directory for this asset and quality, always inside DIRS.assets."""
+        level = validate_quality_level(self.quality_level)
+        validate_path_segment(getattr(self.list_item, "ab_name", ""))
+        if DIRS.assets is None:
+            raise ValueError("Asset library downloads directory (DIRS.assets) is not configured")
+        raw_dir = self.list_item.downloads_dir / level
+        root = Path(DIRS.assets).resolve()
+        resolved = raw_dir.resolve()
+        if resolved == root or not resolved.is_relative_to(root):
+            raise ValueError(f"Asset download_dir {resolved} escapes library root {root}")
+        return resolved
 
     @property
     def import_name(self) -> str:

@@ -13,7 +13,7 @@ class PH_AssetList(AssetList):
     label = "Poly Haven"
     assets: OrderedDict[str, PH_AssetListItem] = OrderedDict()
 
-    url = "http://polyhaven.com"
+    url = "https://polyhaven.com"
     support_url = "https://www.patreon.com/polyhaven/overview"
     description = """Poly Haven is a curated public asset library for visual effects artists and game designers,
     providing useful high quality 3D assets in an easily obtainable manner.""".replace("\n    ", "")

@@ -78,6 +78,9 @@ try:
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         constants.set_runtime_dir(td / "runtime_override")
+        lib_root = td / "lib_root"
+        lib_root.mkdir()
+        constants.DIRS.update(str(lib_root))
         try:
             # ---- HTTP download_file policy & filename validation -------------------
             blocked_file = td / "should_not_exist.bin"
@@ -116,7 +119,7 @@ try:
                     ab_idname="acg_TestRock",
                     ab_type=MATERIAL,
                     quality_data={"1k": {"size": 10, "file_type": bad_type}},
-                    downloads_dir=td / "acg_assets" / "acg_TestRock",
+                    downloads_dir=constants.DIRS.assets / "acg_TestRock",
                 )
                 try:
                     ACG_Asset(item, "1k", "APPEND_REUSE")
@@ -131,7 +134,7 @@ try:
                 ab_idname="acg_TestMat",
                 ab_type=MATERIAL,
                 quality_data={"1k": {"size": 100, "file_type": "zip"}},
-                downloads_dir=td / "acg_assets" / "acg_TestMat",
+                downloads_dir=constants.DIRS.assets / "acg_TestMat",
             )
             asset_m = ACG_Asset(item_m, "1k", "APPEND_REUSE")
             ddir = asset_m.download_dir
@@ -191,7 +194,7 @@ try:
                 ab_idname="acg_TestSky",
                 ab_type=HDRI,
                 quality_data={"2k": {"size": 100, "file_type": "zip"}},
-                downloads_dir=td / "acg_assets" / "acg_TestSky",
+                downloads_dir=constants.DIRS.assets / "acg_TestSky",
             )
             asset_h = ACG_Asset(item_h, "2k", "APPEND_REUSE")
             fixture_hdri_zip = td / "hdri_fixture.zip"
@@ -251,7 +254,7 @@ try:
                 ab_idname="acg_CapMat",
                 ab_type=MATERIAL,
                 quality_data={"1k": {"size": 100, "file_type": "zip"}},
-                downloads_dir=td / "acg_assets" / "acg_CapMat",
+                downloads_dir=constants.DIRS.assets / "acg_CapMat",
             )
             cap_asset = ACG_Asset(cap_item, "1k", "APPEND_REUSE")
             cap_zip = td / "cap_fixture.zip"
@@ -292,7 +295,7 @@ try:
                 ab_idname="acg_TravMat",
                 ab_type=MATERIAL,
                 quality_data={"1k": {"size": 100, "file_type": "zip"}},
-                downloads_dir=td / "acg_assets" / "acg_TravMat",
+                downloads_dir=constants.DIRS.assets / "acg_TravMat",
             )
             trav_asset = ACG_Asset(trav_item, "1k", "APPEND_REUSE")
             trav_zip = td / "trav_fixture.zip"
@@ -319,6 +322,7 @@ try:
                   and not (trav_asset.download_dir / "TravMat_1k_Color.png").exists()
                   and not [p for p in trav_asset.download_dir.iterdir() if p.name.startswith(".ab-extract-")])
         finally:
+            constants.DIRS.update("")
             constants.set_runtime_dir(None)
 finally:
     server.shutdown()

@@ -117,8 +117,7 @@ OPERATORS = {
         "AB_OT_initialize_asset_lists",
         "Get asset lists.",
         [
-            "REGISTER",
-            "UNDO"
+            "REGISTER"
         ],
         [
             "initialize_all"

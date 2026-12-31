@@ -1,5 +1,7 @@
+import json
 import os
 import shutil
+import subprocess
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -8,8 +10,8 @@ from typing import TYPE_CHECKING
 from bpy.types import Context
 
 from ...helpers.archives import ArchiveSafetyError, extract_zip_safely
-from ...helpers.process import new_blender_process
-from ..asset_types import Asset
+from ...helpers.process import MODEL_SETUP_TIMEOUT, new_blender_process
+from ..asset_types import Asset, validate_quality_level, validate_path_segment
 from ..asset_types import AssetListItem as ACG_AssetListItem
 from ..asset_utils import (
     HDRI,
@@ -97,12 +99,12 @@ def extract_acg_archive(zip_path, download_dir) -> list[Path]:
 class ACG_Asset(Asset):
     def __init__(self, asset_list_item: ACG_AssetListItem, quality_level: str, link_method: str):
         self.list_item = asset_list_item
-        self.name = asset_list_item.ab_name
+        self.name = validate_path_segment(asset_list_item.ab_name)
         self.idname = asset_list_item.ab_idname
         self.type = asset_list_item.ab_type
         self.all_quality_data = asset_list_item.quality_data
+        self.quality_level = validate_quality_level(quality_level)
         self.quality_data = self.all_quality_data[quality_level]
-        self.quality_level = quality_level
         self.link_method = link_method
 
         self.file_name = f"{self.name}_{self.quality_level}"
@@ -121,17 +123,31 @@ class ACG_Asset(Asset):
         file = download_file(url, self.download_dir, file_name)
 
         # Unzip into an isolated temp dir, then move only validated asset files.
+        moved_files = []
         if self.file_type == "zip":
-            extract_acg_archive(file, self.download_dir)
+            moved_files = extract_acg_archive(file, self.download_dir)
 
         # Set up a blend file for this asset
         if self.type == MODEL:
+            obj_names = sorted({p.name for p in moved_files if p.suffix.lower() == ".obj"})
+            if not obj_names:
+                obj_names = sorted({p.name for p in self.get_files() if p.suffix.lower() == ".obj"})
             process = new_blender_process(
                 script=Path(__file__).parent / "scripts" / "acg_sc_setup_asset.py",
-                script_args=("--name", self.import_name, "--output_file", str(self.blend_file)),
+                script_args=(
+                    "--name", self.import_name,
+                    "--output_file", str(self.blend_file),
+                    "--obj_files", json.dumps(obj_names),
+                ),
                 use_stdout=False,
             )
-            if process.wait():
+            try:
+                rc = process.wait(timeout=MODEL_SETUP_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise TimeoutError(f"Timed out preparing ambientCG model {self.idname}") from None
+            if rc:
                 raise RuntimeError(f"Could not prepare ambientCG model {self.idname}")
 
     def import_asset(self, context: Context):

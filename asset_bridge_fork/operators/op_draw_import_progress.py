@@ -60,7 +60,7 @@ class AB_OT_draw_import_progress(Operator):
 
     @classmethod
     def poll(cls, context):
-        return True
+        return not bpy.app.background
 
     task_name: StringProperty()
 
@@ -345,6 +345,7 @@ class AB_OT_draw_import_progress(Operator):
             batch.draw(sh)
         finally:
             gpu.state.blend_set("NONE")
+            gpu.state.line_width_set(1.0)
 
 
 def unregister():

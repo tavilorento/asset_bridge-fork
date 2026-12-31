@@ -334,7 +334,7 @@ class AssetBridgeIDSettings(PropertyGroup):
 
     @property
     def asset_list_item(self):
-        return get_asset_lists().all_assets[self.idname]
+        return get_asset_lists().all_assets.get(self.idname)
 
 
 class AssetBridgeMaterialSettings(AssetBridgeIDSettings, PropertyGroup):

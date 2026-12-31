@@ -102,14 +102,21 @@ def download_file(
         ) from None
 
 
-def load_image(image_file, link_method, name=""):
-    """Load an image file according to the given link_method."""
+def _load_image_tracked(image_file, link_method, name=""):
+    """Return (image, is_new) so callers can avoid mutating/cleaning shared images."""
+    before = {img.as_pointer() for img in bpy.data.images}
     image = bpy.data.images.load(str(image_file), check_existing=link_method in {"LINK", "APPEND_REUSE"})
-    if get_prefs(bpy.context).auto_pack_files:
+    is_new = image.as_pointer() not in before
+    if is_new and get_prefs(bpy.context).auto_pack_files:
         image.pack()
     if name:
         image.name = name
-    return image
+    return image, is_new
+
+
+def load_image(image_file, link_method, name=""):
+    """Load an image file according to the given link_method."""
+    return _load_image_tracked(image_file, link_method, name)[0]
 
 
 def dimensions_to_string(dimensions: list[float] | str) -> str:
@@ -170,47 +177,71 @@ def get_node_group(blend_file: Path, node_group_name: str, link_method: str = "A
     return data_to.node_groups[0]
 
 
+def _remove_images_if_unused(image_names):
+    for iname in set(image_names):
+        live = bpy.data.images.get(iname)
+        if live is not None and live.users == 0:
+            bpy.data.images.remove(live)
+
+
+def _find_node_by_type(nodes, node_type, fallback_bl_idname=None):
+    node = next((n for n in nodes if n.type == node_type), None)
+    if node is None and fallback_bl_idname:
+        node = nodes.new(fallback_bl_idname)
+    return node
+
+
 def import_hdri(image_file, name, link_method="APPEND_REUSE"):
-    """Import an hdri image file as a world and return it"""
-    image = load_image(image_file, link_method)
+    """Import an hdri image file as a world and return it (cleans orphans on failure)."""
+    image, is_new = _load_image_tracked(image_file, link_method)
+    created_images = [image.name] if is_new else []
+    world = None
+    world_name = None
 
-    # Set up world
-    world = bpy.data.worlds.new(name)
-    world.use_nodes = True
-    nodes = world.node_tree.nodes
-    links = world.node_tree.links
+    try:
+        world = bpy.data.worlds.new(name)
+        world_name = world.name
+        if world.node_tree is None and hasattr(world, "use_nodes"):
+            world.use_nodes = True
+        nodes = world.node_tree.nodes
+        links = world.node_tree.links
 
-    # Add nodes
-    background_node = nodes["Background"]
-    nodes.remove(background_node)
-    output_node = nodes["World Output"]
+        background_node = _find_node_by_type(nodes, "BACKGROUND")
+        if background_node is not None:
+            nodes.remove(background_node)
+        output_node = _find_node_by_type(nodes, "OUTPUT_WORLD", "ShaderNodeOutputWorld")
 
-    coords_node = nodes.new("ShaderNodeGroup")
-    coords_node_group = get_node_group(FILES.resources_blend, NODE_GROUPS.hdri_coords)
-    coords_node.node_tree = coords_node_group
-    coords_node.name = NODE_GROUPS.hdri_coords
+        coords_node = nodes.new("ShaderNodeGroup")
+        coords_node_group = get_node_group(FILES.resources_blend, NODE_GROUPS.hdri_coords, link_method=link_method)
+        coords_node.node_tree = coords_node_group
+        coords_node.name = NODE_GROUPS.hdri_coords
 
-    env_node = nodes.new("ShaderNodeTexEnvironment")
-    env_node.image = image
-    links.new(coords_node.outputs[0], env_node.inputs[0])
+        env_node = nodes.new("ShaderNodeTexEnvironment")
+        env_node.image = image
+        links.new(coords_node.outputs[0], env_node.inputs[0])
 
-    color_node = nodes.new("ShaderNodeGroup")
-    color_node_group = get_node_group(FILES.resources_blend, NODE_GROUPS.hdri_color)
-    color_node.node_tree = color_node_group
-    color_node.name = NODE_GROUPS.hdri_color
-    links.new(env_node.outputs[0], color_node.inputs[0])
-    links.new(color_node.outputs[0], output_node.inputs[0])
+        color_node = nodes.new("ShaderNodeGroup")
+        color_node_group = get_node_group(FILES.resources_blend, NODE_GROUPS.hdri_color, link_method=link_method)
+        color_node.node_tree = color_node_group
+        color_node.name = NODE_GROUPS.hdri_color
+        links.new(env_node.outputs[0], color_node.inputs[0])
+        links.new(color_node.outputs[0], output_node.inputs[0])
 
-    # Recursively set the position of all nodes in the tree
-    def set_node_pos(node: Node, prev_pos: V):
-        node.location = prev_pos - V((node.width + 20, 0))
-        if node.inputs[0].links:
-            next_node = node.inputs[0].links[0].from_node
-            set_node_pos(next_node, node.location)
+        def set_node_pos(node: Node, prev_pos: V):
+            node.location = prev_pos - V((node.width + 20, 0))
+            if node.inputs and node.inputs[0].links:
+                next_node = node.inputs[0].links[0].from_node
+                set_node_pos(next_node, node.location)
 
-    set_node_pos(output_node, V((0, 0)))
-
-    return world
+        set_node_pos(output_node, V((0, 0)))
+        return world
+    except Exception:
+        if world_name:
+            live_world = bpy.data.worlds.get(world_name)
+            if live_world is not None and live_world.users == 0:
+                bpy.data.worlds.remove(live_world)
+        _remove_images_if_unused(created_images)
+        raise
 
 
 def import_material(
@@ -233,34 +264,42 @@ def import_material(
     if not texture_files:
         raise ValueError("Cannot import material when not texture files are provided")
 
-    # Use existing material if it is the correct link method
+    # Reuse existing material only for APPEND_REUSE (or already-linked materials for LINK).
     mat = bpy.data.materials.get(name)
     if mat and link_method != "APPEND" and mat.get("_ab_shader_complete", False):
-        return mat
+        if link_method != "LINK" or mat.library is not None:
+            return mat
 
     # Create material
     mat = bpy.data.materials.new(name)
+    mat_name = mat.name
+    created_images = []
     try:
-        mat.use_nodes = True
+        if mat.node_tree is None and hasattr(mat, "use_nodes"):
+            mat.use_nodes = True
         nodes = mat.node_tree.nodes
         links = mat.node_tree.links
-        bsdf_node = nodes["Principled BSDF"]
+        bsdf_node = _find_node_by_type(nodes, "BSDF_PRINCIPLED", "ShaderNodeBsdfPrincipled")
         bsdf_node.name = NODES.principled_bsdf
-        out_node = nodes["Material Output"]
+        out_node = _find_node_by_type(nodes, "OUTPUT_MATERIAL", "ShaderNodeOutputMaterial")
         image_nodes = []
         disp_node = diff_node = nor_node = rough_group_node = ao_mix_node = hsv_node = None
-    
+
         def new_image(file, input_index, node_name="", to_node=None, non_color=True):
             """Add a new image node, and connect it to the given to_node if provided, or the bsdf node"""
             if not to_node:
                 to_node = bsdf_node
+            image, is_new = _load_image_tracked(file, link_method)
+            if is_new and image.name not in created_images:
+                created_images.append(image.name)
+            if is_new:
+                # Never mutate colorspace on a shared/reused image.
+                image.colorspace_settings.is_data = non_color
             image_node = nodes.new("ShaderNodeTexImage")
             image_node.name = image_node.label = node_name
-            image = load_image(file, link_method)
             image_node.image = image
             links.new(image_node.outputs[0], to_node.inputs[input_index])
             image_nodes.append(image_node)
-            image.colorspace_settings.is_data = non_color
             return image_node
     
         # Add images
@@ -338,11 +377,14 @@ def import_material(
             y = bsdf_node.location.y - 300 * i + half_height - 200
             node.location = (x, y)
             links.new(mapping_node.outputs[0], node.inputs[0])
-        mapping_node.location = (node.location.x - mapping_node.width - 80, bsdf_node.location.y)
-    
-        # Add scale node
+        anchor_node = image_nodes[-1] if image_nodes else bsdf_node
+        mapping_node.location = (anchor_node.location.x - mapping_node.width - 80, bsdf_node.location.y)
+
+        # Add scale node (stable name so real-world scale works with or without displacement)
         scale_node = nodes.new("ShaderNodeVectorMath")
         scale_node.operation = "SCALE"
+        scale_node.name = NODES.mapping_scale
+        scale_node.label = "Scale"
         links.new(scale_node.outputs[0], mapping_node.inputs[0])
         scale_node.location = mapping_node.location - V((scale_node.width + 40, 0))
     
@@ -405,27 +447,40 @@ def import_material(
         mat["_ab_shader_complete"] = True
         return mat
     except Exception:
-        bpy.data.materials.remove(mat)
+        live_mat = bpy.data.materials.get(mat_name)
+        if live_mat is not None:
+            bpy.data.materials.remove(live_mat)
+        # Remove only images created by this failed build, and only once unused.
+        _remove_images_if_unused(created_images)
         raise
 
 
 
 def import_model(context, blend_file, name, link_method="APPEND_REUSE"):
-    """Import a collection from the given blend file with the given name"""
+    """Import a collection from the given blend file with the given name.
+
+    Keeps original object names (swap indices use stored settings.index), touches selection
+    only on objects in the active view layer, and does not push its own undo step (the caller
+    pushes a single undo step after the complete import succeeds).
+    """
     link = link_method == "LINK"
+    blend_abs = Path(bpy.path.abspath(str(blend_file))).resolve()
 
     collection = None
     if link:
-        # Don't reimport assets that are already linked
+        # Reuse an already-linked library only when its collection name matches.
         for lib in bpy.data.libraries:
-            if Path(lib.filepath) == blend_file:
-                try:
-                    collection = [coll for coll in lib.users_id if isinstance(coll, bpy.types.Collection)][0]
-                except IndexError:
-                    pass
+            if Path(bpy.path.abspath(lib.filepath)).resolve() == blend_abs:
+                matches = [
+                    coll for coll in lib.users_id
+                    if isinstance(coll, bpy.types.Collection) and coll.name == name
+                ]
+                if matches:
+                    collection = matches[0]
+                break
 
     # Import the collection with the correct name from the blend file. Raises an error if it can't be found
-    if not collection:
+    if collection is None:
         with bpy.data.libraries.load(filepath=str(blend_file), link=link) as (data_from, data_to):
             for coll in data_from.collections:
                 if coll == f"{name}":
@@ -435,45 +490,65 @@ def import_model(context, blend_file, name, link_method="APPEND_REUSE"):
                 raise KeyError(
                     f"Key {name} not found in collections {data_from.collections}\nIn blend file: {blend_file}"
                 )
+        # Blender populates data_to.collections with datablocks when the context exits.
+        collection = data_to.collections[0]
 
-    for obj in bpy.data.objects:
-        obj.select_set(False)
+    view_layer_objects = context.view_layer.objects
+    to_collection: bpy.types.Collection = (
+        get_ab_scene_settings(context).import_collection or context.collection or context.scene.collection
+    )
 
-    collection: bpy.types.Collection = collection or data_to.collections[0]
-    to_collection: bpy.types.Collection = get_ab_scene_settings(context).import_collection or context.collection
     if link:
         # Create an empty to use as an instance collection so that it can be moved by the user.
+        if collection.objects:
+            first_obj = collection.objects[0]
+            empty_size = math.hypot(*list(first_obj.dimensions)) or 1.0
+        else:
+            empty_size = 1.0
         empty = bpy.data.objects.new(collection.name, None)
         empty.instance_type = "COLLECTION"
         empty.instance_collection = collection
         to_collection.objects.link(empty)
-        empty.empty_display_size = math.hypot(*list(collection.objects[0].dimensions)) if collection.objects else 1.0
-        empty.select_set(True)
+        empty.empty_display_size = empty_size
         final_obj = empty
         retval = empty
     else:
-        to_collection.children.link(collection)
-
-        # Set the selection
-        final_obj = None
-        for obj in collection.objects:
-            obj.select_set(True)
-            obj.name = f"{name}"
-            final_obj = obj
+        if collection.name not in to_collection.children:
+            to_collection.children.link(collection)
+        final_obj = next(iter(collection.objects), None)
         retval = collection
 
-    context.view_layer.objects.active = final_obj
+    # Selection/active object changes only for objects present in the current view layer.
+    for obj in list(view_layer_objects):
+        try:
+            if obj.select_get():
+                obj.select_set(False)
+        except RuntimeError:
+            pass
+
+    for obj in collection.objects:
+        if view_layer_objects.get(obj.name) is not None:
+            try:
+                obj.select_set(True)
+            except RuntimeError:
+                pass
+    if link and view_layer_objects.get(empty.name) is not None:
+        try:
+            empty.select_set(True)
+        except RuntimeError:
+            pass
+
+    if final_obj is not None and view_layer_objects.get(final_obj.name) is not None:
+        context.view_layer.objects.active = final_obj
 
     # Give the nodes the correct names so that they can be edited in the N-panel.
     for obj in collection.objects:
         obj: Object
         for slot in obj.material_slots:
-            if mat := slot.material:
+            mat = slot.material
+            if mat is not None and mat.node_tree is not None:
                 for node in mat.node_tree.nodes:
                     if node.bl_idname == "ShaderNodeNormalMap":
                         node.name = NODES.normal_map
 
-    # Blender is weird, and without pushing an undo step
-    # linking the object to the active collection will cause a crash.
-    bpy.ops.ed.undo_push()
     return retval

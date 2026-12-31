@@ -1,4 +1,3 @@
-import os
 import json
 from pathlib import Path
 
@@ -6,7 +5,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy.types import Menu, UILayout, AddonPreferences
 
-from .api import get_asset_lists
+from .api import get_asset_lists, cached_dir_names
 from .settings import new_show_prop, get_ab_settings
 from .constants import (
     DIRS,
@@ -26,6 +25,24 @@ from .ui.panel_3d_viewport import AB_PT_asset_props_viewport
 from .operators.op_show_info import InfoSnippets
 from .ui.panel_asset_browser import AB_PT_asset_info
 from .operators.op_show_popup import show_popup
+
+_popup_timers = set()
+
+
+def _schedule_popup(callback, delay=0.05):
+    """Schedule a popup from outside a property setter via a one-shot tracked timer."""
+    def runner():
+        _popup_timers.discard(runner)
+        callback()
+        return None
+
+    try:
+        bpy.app.timers.register(runner, first_interval=delay)
+        _popup_timers.add(runner)
+    except (RuntimeError, ValueError):
+        _popup_timers.discard(runner)
+        callback()
+    return runner
 from .operators.op_open_folder import AB_OT_open_folder
 from .operators.op_remove_task import AB_OT_remove_task
 from .operators.op_report_message import report_message
@@ -92,21 +109,26 @@ class ABAddonPreferences(AddonPreferences):
                 message = """This folder has been created in a much newer version of the addon,
                 and as such cannot be used by this version of the addon."""
 
-                show_popup(message=message, title="Error", severity="WARNING")
+                _schedule_popup(lambda m=message: show_popup(message=m, title="Error", severity="WARNING"))
                 return
 
             # Major update
             elif version[1] > ASSET_LIB_VERSION[1] and not version[0] < ASSET_LIB_VERSION[0]:
 
-                def confirm():
-                    write_json_atomic(lib_info_file, default_info_contents)
-
-                    self.lib_path = str(resolved_path)
+                def confirm(path=resolved_path, info_file=lib_info_file):
+                    if is_lib_path_invalid(str(path)):
+                        return
+                    write_json_atomic(info_file, default_info_contents)
+                    self.lib_path = str(path)
 
                 message = """This folder has been used by a newer version of this addon,
                 and as such it may not work with the current version.
                 Are you sure you want to continue?"""
-                show_popup(message=message, severity="WARNING", confirm=True, title="Warning!", confirm_func=confirm)
+                _schedule_popup(
+                    lambda m=message, cb=confirm: show_popup(
+                        message=m, severity="WARNING", confirm=True, title="Warning!", confirm_func=cb
+                    )
+                )
                 return
 
         # Update referenecs
@@ -243,8 +265,9 @@ class ABAddonPreferences(AddonPreferences):
         ab = get_ab_settings(context)
         lists_obj = get_asset_lists()
 
-        # Draw the download previews button/progress bar
-        new_assets_available = lists_obj.new_assets_available()
+        # Draw the download previews button/progress bar (cached listing, no per-frame os.listdir)
+        preview_stems = lists_obj.preview_file_stems()
+        new_assets_available = len(set(lists_obj.all_assets.keys()) - preview_stems)
         # Check if there are new assets/whether they are already downloading
         if PREVIEW_DOWNLOAD_TASK_NAME in ab.tasks.keys() or new_assets_available or not lists_obj.all_initialized:
             task = ab.tasks.get(PREVIEW_DOWNLOAD_TASK_NAME)
@@ -259,15 +282,12 @@ class ABAddonPreferences(AddonPreferences):
                 return
 
             all_assets = lists_obj.all_assets
-            preview_files = os.listdir(DIRS.previews) if DIRS.previews.is_dir() else []
-            first_time = len(preview_files) == 0
+            first_time = len(preview_stems) == 0
             task_steps = task.progress.max if task else 0
 
             # Draw info showing the number of previews to download, only if it is not the first time download
             if new_assets_available and task_steps != len(all_assets) and not first_time:
-                needed_previews = set(a.ab_idname for a in all_assets.values()) - {
-                    p.replace(".png", "") for p in preview_files
-                }
+                needed_previews = set(a.ab_idname for a in all_assets.values()) - preview_stems
                 layout.label(text=self.format_download_label(needed_previews))
 
             # Draw the button/progress bar
@@ -279,7 +299,7 @@ class ABAddonPreferences(AddonPreferences):
         asset_lists = get_asset_lists()
 
         dummy_dir = DIRS.dummy_assets
-        dummy_blends = [f for f in dummy_dir.iterdir() if f.suffix == ".blend"] if dummy_dir and dummy_dir.is_dir() else []
+        dummy_blends = [name for name in cached_dir_names(dummy_dir) if name.endswith(".blend")] if dummy_dir and dummy_dir.is_dir() else []
 
         if (task := ab.tasks.get(CHECK_NEW_ASSETS_TASK_NAME)) and task.progress:
             task.draw_progress(row)
@@ -425,3 +445,11 @@ def register():
 def unregister():
     if bpy.app.timers.is_registered(restore_preferences_on_load):
         bpy.app.timers.unregister(restore_preferences_on_load)
+    for cb in list(_popup_timers):
+        try:
+            if bpy.app.timers.is_registered(cb):
+                bpy.app.timers.unregister(cb)
+        except (ValueError, RuntimeError):
+            pass
+        _popup_timers.discard(cb)
+    _popup_timers.clear()

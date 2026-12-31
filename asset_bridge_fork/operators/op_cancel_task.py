@@ -18,7 +18,7 @@ class AB_OT_cancel_task(ButtonDescription, Operator):
 
     def execute(self, context):
         if not self.name:
-            raise ValueError("No task name specified")
+            return {"CANCELLED"}
 
         ab = get_ab_settings(context)
         # self.name carries task_key (preferred) or a legacy display name.

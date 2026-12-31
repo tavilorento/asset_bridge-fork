@@ -232,7 +232,7 @@ with tempfile.TemporaryDirectory() as td:
 
         # 2) Non-blocking worker fetch, timer registration, then modal ESC outside region.
         hi_mod.get_ab_settings = lambda ctx: SimpleNamespace(selected_asset=item)
-        assert HiCls.poll(bpy.context) is True
+        assert HiCls.poll(bpy.context) == (not bpy.app.background)
         s_hi = bind_stub(HiCls, hi_methods)
         constants.set_runtime_dir(td / "hi_runtime")
         try:

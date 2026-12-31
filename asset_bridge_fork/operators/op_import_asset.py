@@ -90,13 +90,13 @@ class AB_OT_import_asset(Operator):
         if asset_list_item is None:
             self.report({"ERROR"}, f"Asset is unavailable: {name}")
             return {"CANCELLED"}
-        material_slot = None
-        if self.material_target:
-            obj = bpy.data.objects.get(self.material_target)
-            if obj is None or not 0 <= self.material_slot_index < len(obj.material_slots):
+        target_name = self.material_target or ""
+        slot_index = self.material_slot_index
+        if target_name:
+            obj = bpy.data.objects.get(target_name)
+            if obj is None or not 0 <= slot_index < len(obj.material_slots):
                 self.report({"ERROR"}, "The target object or material slot no longer exists.")
                 return {"CANCELLED"}
-            material_slot = obj.material_slots[self.material_slot_index]
         try:
             asset = asset_list_item.to_asset(quality, self.link_method)
         except Exception as error:
@@ -113,7 +113,10 @@ class AB_OT_import_asset(Operator):
             )
 
         download_and_import_asset(
-            context, asset, material_slot, draw=True, location=location,
+            context, asset, None, draw=True, location=location,
             reload=self.reload or settings.reload_asset,
+            target_object_name=target_name,
+            material_slot_index=slot_index,
+            scene_name=context.scene.name,
         )
         return {"FINISHED"}

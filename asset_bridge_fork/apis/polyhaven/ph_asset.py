@@ -1,14 +1,15 @@
+import subprocess
 from typing import TYPE_CHECKING
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 from bpy.types import Context
 
-from ..asset_types import Asset
+from ..asset_types import Asset, validate_quality_level, validate_path_segment
 from ..asset_types import AssetListItem as PH_AssetListItem
 from ..asset_utils import (HDRI, MODEL, MATERIAL, import_hdri, import_model, download_file, import_material,
                            file_name_from_url, validate_file_name)
-from ...helpers.process import new_blender_process
+from ...helpers.process import MODEL_SETUP_TIMEOUT, new_blender_process
 
 if TYPE_CHECKING:
     from .ph_asset_list_item import PH_AssetListItem  # noqa F811
@@ -21,11 +22,12 @@ class PH_Asset(Asset):
 
     def __init__(self, asset_list_item: PH_AssetListItem, quality_level: str = "", link_method: str = ""):
         self.list_item = asset_list_item
-        self.name = asset_list_item.ab_name
+        self.name = validate_path_segment(asset_list_item.ab_name)
         self.idname = asset_list_item.ab_idname
         self.type = asset_list_item.ab_type
 
-        self.quality_level = quality_level
+        # Default "" is allowed only for internal prefetch of files metadata, never download.
+        self.quality_level = validate_quality_level(quality_level) if quality_level else ""
         # if quality_level:
         if link_method:
             self.link_method = link_method
@@ -45,7 +47,7 @@ class PH_Asset(Asset):
 
     @property
     def downloads_path(self):
-        return self.list_item.downloads_dir / self.quality_level
+        return self.download_dir
 
     def get_quality_data(self) -> dict[str, dict]:
         data = self.raw_data
@@ -113,8 +115,16 @@ class PH_Asset(Asset):
                 use_stdout=True,
             )
 
-            stdout, _ = process.communicate()
-            out = stdout.decode(errors="replace")
+            try:
+                stdout, _ = process.communicate(timeout=MODEL_SETUP_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                stdout, _ = process.communicate()
+                out = stdout.decode(errors="replace") if isinstance(stdout, (bytes, bytearray)) else ""
+                raise TimeoutError(
+                    f"Timed out preparing Poly Haven model {self.idname}:\n{out}"
+                ) from None
+            out = stdout.decode(errors="replace") if isinstance(stdout, (bytes, bytearray)) else str(stdout or "")
             if process.returncode:
                 raise RuntimeError(f"Error setting up Poly Haven asset blend file:\n{out}")
 

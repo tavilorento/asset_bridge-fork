@@ -1,5 +1,7 @@
 import os
-from threading import RLock, Thread
+from pathlib import Path
+from time import monotonic
+from threading import RLock, Lock, Thread
 from collections import OrderedDict
 
 from .constants import DIRS, write_json_atomic
@@ -11,6 +13,31 @@ The asset lists data structure works like this:
 
 AllAssetLists -> [AssetList, ...] -> [AssetListItem, ...] -> Asset
 """
+
+
+_DIR_LIST_CACHE = {}
+_DIR_LIST_LOCK = Lock()
+
+
+def cached_dir_names(directory, ttl=1.0) -> set:
+    """Cached set of filenames in a directory with TTL so Panel.draw never scans disk per frame."""
+    directory = directory
+    if directory is None:
+        return set()
+    key = str(directory)
+    now = monotonic()
+    with _DIR_LIST_LOCK:
+        entry = _DIR_LIST_CACHE.get(key)
+        if entry is not None and entry[0] > now:
+            return set(entry[1])
+    try:
+        path = Path(directory)
+        names = set(os.listdir(path)) if path.is_dir() else set()
+    except OSError:
+        names = set()
+    with _DIR_LIST_LOCK:
+        _DIR_LIST_CACHE[key] = (monotonic() + ttl, set(names))
+    return names
 
 
 class AllAssetLists():
@@ -144,13 +171,13 @@ class AllAssetLists():
                 thread.join()
         return threads
 
+    def preview_file_stems(self) -> set:
+        """Cached preview stems (TTL cached listing, no per-redraw disk scans)."""
+        return {os.path.splitext(name)[0] for name in cached_dir_names(DIRS.previews)}
+
     def new_assets_available(self):
         """Return the number of assets that still need previews downloaded."""
-        preview_names = (
-            {os.path.splitext(os.path.basename(p))[0] for p in os.listdir(DIRS.previews)}
-            if DIRS.previews.is_dir()
-            else set()
-        )
+        preview_names = self.preview_file_stems()
         asset_names = set(self.all_assets.keys())
         difference = asset_names - preview_names
         return len(difference)

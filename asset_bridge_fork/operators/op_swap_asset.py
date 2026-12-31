@@ -240,41 +240,58 @@ class AB_OT_swap_asset(ButtonDescription, Operator):
 
     asset_id: StringProperty(description="The identifier of the asset to be swapped")
 
+    @classmethod
+    def poll(cls, context):
+        return context is not None and getattr(context, "scene", None) is not None
+
     def execute(self, context):
-        asset_list_item = get_asset_lists().all_assets[self.asset_id]
-        asset = asset_list_item.to_asset(self.to_quality, "APPEND_REUSE")
+        asset_list_item = get_asset_lists().all_assets.get(self.asset_id)
+        if asset_list_item is None:
+            self.report({"ERROR"}, f"Asset is unavailable: {self.asset_id}")
+            return {"CANCELLED"}
+        try:
+            asset = asset_list_item.to_asset(self.to_quality, "APPEND_REUSE")
+        except Exception as error:
+            self.report({"ERROR"}, f"Cannot prepare swap quality {self.to_quality!r}: {error}")
+            return {"CANCELLED"}
         initial_obj: Object = context.object
 
         # Find 3D coordinates of the point under the mouse cursor
         if asset_list_item.ab_type == HDRI:
+            location = V((0, 0, 0))
             region = context.region
-
-            # Place in center of the viewport, taking the n panel into consideration
-            npanel_width = 0
-            for region in context.area.regions:
-                if region.type == "UI":
-                    npanel_width = region.width
-            center = V(((region.width - npanel_width) / 2, region.height / 2))
-
-            location = point_under_mouse(context, center, region=region)
-            if location is None:
-                # Couldn't find the location. The error is handled inside the function
-                return {"CANCELLED"}
+            if region is not None and context.area is not None:
+                npanel_width = 0
+                for r in context.area.regions:
+                    if r.type == "UI":
+                        npanel_width = r.width
+                center = V(((region.width - npanel_width) / 2, region.height / 2))
+                try:
+                    found = point_under_mouse(context, center, region=region)
+                    if found is not None:
+                        location = found
+                except (ValueError, ZeroDivisionError):
+                    pass
             initial_info = None
         else:
             if initial_obj is None:
                 self.report({"ERROR"}, "Select an object whose quality you want to swap.")
                 return {"CANCELLED"}
-            location = initial_obj.location
+            location = initial_obj.location.copy()
             initial_info = {
                 "uuid": get_asset_settings(initial_obj).uuid,
                 "name": initial_obj.name,
             }
 
+        target_name = ""
+        slot_idx = -1
         if asset_list_item.ab_type == MATERIAL:
-            material_slot = initial_obj.material_slots[initial_obj.active_material_index]
-        else:
-            material_slot = None
+            active_idx = initial_obj.active_material_index
+            if not (0 <= active_idx < len(initial_obj.material_slots)):
+                self.report({"ERROR"}, "Active object has no valid material slot to swap.")
+                return {"CANCELLED"}
+            target_name = initial_obj.name
+            slot_idx = active_idx
 
         def on_completion(imported: ID):
             """Called once the new quality has been imported"""
@@ -283,9 +300,12 @@ class AB_OT_swap_asset(ButtonDescription, Operator):
         download_and_import_asset(
             context,
             asset,
-            material_slot,
+            None,
             draw=True,
             location=location,
             on_completion=on_completion,
+            target_object_name=target_name,
+            material_slot_index=slot_idx,
+            scene_name=context.scene.name if context.scene else None,
         )
         return {"FINISHED"}

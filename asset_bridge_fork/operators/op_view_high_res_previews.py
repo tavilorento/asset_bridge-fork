@@ -56,7 +56,7 @@ class AB_OT_view_high_res_previews(Operator):
     @classmethod
     def poll(cls, context):
         try:
-            if DIRS.high_res_previews is None:
+            if bpy.app.background or DIRS.high_res_previews is None:
                 return False
             ab = get_ab_settings(context)
             return ab is not None and ab.selected_asset is not None
@@ -356,6 +356,7 @@ class AB_OT_view_high_res_previews(Operator):
             batch.draw(sh)
         finally:
             gpu.state.blend_set("NONE")
+            gpu.state.line_width_set(1.0)
 
 
 def unregister():
